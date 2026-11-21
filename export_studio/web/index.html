@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>Export Studio — Редактор отчетов и осциллограмм</title>
+  
+  <!-- Локальные автономные стили KaTeX (без CDN) -->
+  <link rel="stylesheet" href="static/katex.min.css">
+  
+  <!-- Основные стили студии -->
+  <link rel="stylesheet" href="static/style.css?v=2">
+  
+  <!-- Локальные автономные библиотеки (без CDN) -->
+  <script src="static/fabric.min.js"></script>
+  <script src="static/katex.min.js"></script>
+</head>
+<body class="theme-dark">
+  <div class="app-container">
+    <!-- ВЕРХНЯЯ ПАНЕЛЬ ИНСТРУМЕНТОВ (TOOLBAR) -->
+    <header class="app-header">
+      <div class="toolbar-section logo-section">
+        <div class="logo-badge">⚡ ES</div>
+        <div class="logo-title">
+          <span class="logo-text">Export Studio</span>
+          <span class="logo-sub">Fabric.js + KaTeX</span>
+        </div>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- Выбор шаблона и темы -->
+      <div class="toolbar-section">
+        <div class="control-group">
+          <label for="selectPreset">Шаблон:</label>
+          <select id="selectPreset" class="app-select">
+            <option value="preset_standard_scope">Стандартный (Dark)</option>
+            <option value="preset_scope_and_spectrum">Осциллограмма + Спектр</option>
+            <option value="preset_gost_print">Печатный ГОСТ (Светлый)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="selectTheme">Тема:</label>
+          <select id="selectTheme" class="app-select">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="print_bw">Print B&W</option>
+            <option value="blueprint">Blueprint</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- Кнопки добавления виджетов -->
+      <div class="toolbar-section add-widgets-section">
+        <button id="btnAddPlot" class="btn btn-secondary" title="Добавить блок графика">+ График</button>
+        <button id="btnAddText" class="btn btn-secondary" title="Добавить текстовый блок с автопереносом">+ Текст</button>
+        <button id="btnAddMath" class="btn btn-secondary" title="Добавить математическую формулу LaTeX">+ Формула</button>
+        <button id="btnAddCursorInfo" class="btn btn-secondary" title="Добавить плашку измерений курсоров">+ Курсоры</button>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <!-- История действий (Undo / Redo) -->
+      <div class="toolbar-section history-section">
+        <button id="btnUndo" class="btn btn-icon" title="Отмена действия (Ctrl+Z)">↩</button>
+        <button id="btnRedo" class="btn btn-icon" title="Повтор действия (Ctrl+Y)">↪</button>
+        <button id="btnDeleteWidget" class="btn btn-icon btn-danger" title="Удалить выбранный виджет (Delete)">🗑</button>
+      </div>
+
+      <!-- Действия сохранения шаблона и экспорта (справа) -->
+      <div class="toolbar-section action-section">
+        <button id="btnSaveTemplate" class="btn btn-outline" title="Сохранить шаблон в JSON">💾 Сохранить</button>
+        <button id="btnLoadTemplate" class="btn btn-outline" title="Загрузить шаблон из JSON">📂 Загрузить</button>
+        <div class="toolbar-divider"></div>
+        <button id="btnCopyClipboard" class="btn btn-primary" title="Скопировать отчет в буфер обмена Windows">📋 В буфер</button>
+        <button id="btnExportPng" class="btn btn-accent" title="Экспорт в изображение PNG">🖼 PNG</button>
+        <button id="btnExportPdf" class="btn btn-teal" title="Экспорт в документ PDF">📄 PDF</button>
+      </div>
+    </header>
+
+    <!-- ОСНОВНАЯ ОБЛАСТЬ (CANVAS + SIDEBAR) -->
+    <main class="app-main">
+      <!-- Центральная рабочая зона холста -->
+      <div class="canvas-viewport" id="canvasViewport">
+        <div class="canvas-wrapper" id="canvasWrapper">
+          <canvas id="fabricCanvas"></canvas>
+        </div>
+      </div>
+
+      <!-- Правая панель свойств и инспектора виджетов -->
+      <aside class="app-sidebar" id="appSidebar">
+        <div class="sidebar-header">
+          <h3 id="sidebarTitle">Свойства холста</h3>
+        </div>
+
+        <div class="sidebar-content" id="sidebarContent">
+          <!-- Свойства холста по умолчанию -->
+          <div id="canvasPropsPanel" class="props-panel active">
+            <div class="panel-section">
+              <h4>Параметры листа</h4>
+              <div class="form-row">
+                <label>Ширина (px):</label>
+                <input type="number" id="canvasWidthInput" value="1920" step="10">
+              </div>
+              <div class="form-row">
+                <label>Высота (px):</label>
+                <input type="number" id="canvasHeightInput" value="1080" step="10">
+              </div>
+              <div class="form-row">
+                <label>Привязка к сетке:</label>
+                <input type="checkbox" id="canvasGridSnap" checked>
+              </div>
+              <div class="form-row">
+                <label>Шаг сетки (px):</label>
+                <input type="number" id="canvasGridSize" value="20" min="5" max="100">
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <h4>Измерительный снимок</h4>
+              <div id="snapshotInfoBox" class="info-box">
+                <div><strong>Прибор:</strong> <span id="snapDevice">-</span></div>
+                <div><strong>Сессия:</strong> <span id="snapTitle">-</span></div>
+                <div><strong>Кривые:</strong> <span id="snapTracesCount">0</span></div>
+                <div><strong>Метрики:</strong> <span id="snapMetricsCount">0</span></div>
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <h4>Горячие клавиши</h4>
+              <ul class="shortcuts-list">
+                <li><kbd>Delete</kbd> — удалить виджет</li>
+                <li><kbd>Стрелки</kbd> — точный сдвиг (1px / 10px)</li>
+                <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> — Undo / Redo</li>
+                <li><kbd>Shift</kbd> / Рамка — мультивыделение</li>
+                <li><kbd>2x Клик</kbd> — редактирование текста</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Свойства выбранного виджета -->
+          <div id="widgetPropsPanel" class="props-panel">
+            <div class="panel-section">
+              <h4 id="widgetPropsHeader">Виджет</h4>
+              
+              <div class="form-row">
+                <label>ID:</label>
+                <input type="text" id="propWidgetId" readonly class="input-readonly">
+              </div>
+              <div class="form-row">
+                <label>Заголовок:</label>
+                <input type="text" id="propWidgetTitle">
+              </div>
+
+              <!-- Геометрия -->
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>X:</label>
+                  <input type="number" id="propWidgetX">
+                </div>
+                <div class="form-row">
+                  <label>Y:</label>
+                  <input type="number" id="propWidgetY">
+                </div>
+                <div class="form-row">
+                  <label>W:</label>
+                  <input type="number" id="propWidgetW">
+                </div>
+                <div class="form-row">
+                  <label>H:</label>
+                  <input type="number" id="propWidgetH">
+                </div>
+              </div>
+
+              <div class="form-row btn-row">
+                <button id="btnBringForward" class="btn btn-small">▲ На передний план</button>
+                <button id="btnSendBackward" class="btn btn-small">▼ На задний план</button>
+              </div>
+            </div>
+
+            <!-- Секция для ТЕКСТА -->
+            <div id="textSpecificProps" class="panel-section widget-subprops">
+              <h4>Настройки текста</h4>
+              <div class="form-row">
+                <label>Текст:</label>
+                <textarea id="propTextContent" rows="3"></textarea>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Размер шрифта:</label>
+                  <input type="number" id="propTextFontSize" value="18" min="8" max="96">
+                </div>
+                <div class="form-row">
+                  <label>Цвет текста:</label>
+                  <input type="color" id="propTextColor" value="#F8FAFC">
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Семейство шрифта:</label>
+                <select id="propTextFontFamily" class="app-select">
+                  <option value="Segoe UI">Segoe UI (Интерфейсный)</option>
+                  <option value="Consolas">Consolas (Моноширинный)</option>
+                  <option value="Roboto">Roboto (Гротеск)</option>
+                  <option value="Arial">Arial (Стандартный)</option>
+                  <option value="Times New Roman">Times New Roman (ГОСТ)</option>
+                  <option value="Georgia">Georgia (С засечками)</option>
+                  <option value="Courier New">Courier New (Печатная машинка)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label>Начертание и выравнивание:</label>
+                <div class="btn-group-segmented" id="textFormattingGroup">
+                  <button type="button" id="btnTextBold" class="btn-seg" title="Жирный шрифт (Bold)"><b>B</b></button>
+                  <button type="button" id="btnTextItalic" class="btn-seg" title="Курсив (Italic)"><i>I</i></button>
+                  <button type="button" data-align="left" class="btn-seg btn-text-align active" title="По левому краю">←</button>
+                  <button type="button" data-align="center" class="btn-seg btn-text-align" title="По центру">↔</button>
+                  <button type="button" data-align="right" class="btn-seg btn-text-align" title="По правому краю">→</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Вставить плейсхолдер:</label>
+                <select id="selectPlaceholder" class="app-select">
+                  <option value="">-- Выберите переменную --</option>
+                  <option value="{device.model}">{device.model}</option>
+                  <option value="{device.vendor}">{device.vendor}</option>
+                  <option value="{session.title}">{session.title}</option>
+                  <option value="{session.operator}">{session.operator}</option>
+                  <option value="{session.dut}">{session.dut}</option>
+                  <option value="{metric.vpp}">{metric.vpp}</option>
+                  <option value="{metric.vrms}">{metric.vrms}</option>
+                  <option value="{metric.freq}">{metric.freq}</option>
+                  <option value="{metric.thd}">{metric.thd}</option>
+                  <option value="{metric.snr}">{metric.snr}</option>
+                  <option value="{date}">{date}</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Секция для ФОРМУЛЫ LATEX -->
+            <div id="mathSpecificProps" class="panel-section widget-subprops">
+              <h4>Формула LaTeX (KaTeX)</h4>
+              <div class="form-row">
+                <label>LaTeX код:</label>
+                <textarea id="propMathFormula" rows="3" placeholder="f(t) = A \sin(\omega t + \varphi)"></textarea>
+              </div>
+              <div class="form-row">
+                <label>Размер формулы:</label>
+                <input type="number" id="propMathFontSize" value="22" min="12" max="64">
+              </div>
+              <div class="form-row">
+                <label>Цвет символов:</label>
+                <input type="color" id="propMathColor" value="#00E5FF">
+              </div>
+              <div class="form-row">
+                <label>Живой предпросмотр:</label>
+                <div id="mathPreviewBox" class="math-preview-box"></div>
+              </div>
+            </div>
+
+            <!-- Секция для ГРАФИКА -->
+            <div id="plotSpecificProps" class="panel-section widget-subprops">
+              <h4>Настройки графика</h4>
+              <div class="form-row">
+                <label>Кривые на графике:</label>
+                <div id="plotTracesCheckboxes" class="checkbox-list"></div>
+              </div>
+
+              <h4>Шрифты и оформление текста</h4>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Шрифт делений (px):</label>
+                  <input type="number" id="propPlotAxisFontSize" value="14" min="8" max="36">
+                </div>
+                <div class="form-row">
+                  <label>Заголовок (px):</label>
+                  <input type="number" id="propPlotTitleFontSize" value="18" min="10" max="48">
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Положение заголовка:</label>
+                <div class="btn-group-segmented" id="plotTitleAlignGroup">
+                  <button type="button" data-align="left" class="btn-seg active" title="Слева">Слева</button>
+                  <button type="button" data-align="center" class="btn-seg" title="По центру">По центру</button>
+                  <button type="button" data-align="right" class="btn-seg" title="Справа">Справа</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Семейство шрифта:</label>
+                <select id="propPlotFontFamily" class="app-select">
+                  <option value="Segoe UI">Segoe UI (Интерфейсный)</option>
+                  <option value="Consolas">Consolas (Четкий моно)</option>
+                  <option value="Roboto">Roboto (Гротеск)</option>
+                  <option value="Arial">Arial (Стандартный)</option>
+                  <option value="Times New Roman">Times New Roman (ГОСТ / Научный)</option>
+                  <option value="Fira Code">Fira Code (Технический)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="propPlotAxisBold" checked>
+                  Четкие жирные подписи осей
+                </label>
+              </div>
+
+              <h4>Интерактивные курсоры</h4>
+              <div class="form-row">
+                <label>Режим курсоров:</label>
+                <div class="btn-group-segmented" id="cursorModeGroup">
+                  <button data-mode="OFF" class="btn-seg active">Выкл</button>
+                  <button data-mode="X" class="btn-seg">X</button>
+                  <button data-mode="Y" class="btn-seg">Y</button>
+                  <button data-mode="XY" class="btn-seg">XY</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Канал привязки:</label>
+                <select id="selectCursorSource" class="app-select"></select>
+              </div>
+              <div class="form-row">
+                <button id="btnCenterCursors" class="btn btn-secondary btn-full">⌖ Центрировать курсоры</button>
+              </div>
+
+              <!-- Точные координаты курсоров -->
+              <div class="form-grid-2" id="cursorInputsGrid">
+                <div class="form-row"><label>X1 (время/част):</label><input type="text" id="cursorX1Input" placeholder="например, 500мкс"></div>
+                <div class="form-row"><label>X2 (время/част):</label><input type="text" id="cursorX2Input" placeholder="например, 1.5мс"></div>
+                <div class="form-row"><label>Y1 (напряж):</label><input type="text" id="cursorY1Input" placeholder="например, -1В"></div>
+                <div class="form-row"><label>Y2 (напряж):</label><input type="text" id="cursorY2Input" placeholder="например, 2.2В"></div>
+              </div>
+
+              <!-- Измеренные дельты курсоров в реальном времени -->
+              <div id="cursorReadoutsBox" class="cursor-readouts-box">
+                <div class="readout-row"><span class="readout-label">X1 / Y(X1):</span> <span id="readoutX1Y" class="readout-val">-</span></div>
+                <div class="readout-row"><span class="readout-label">X2 / Y(X2):</span> <span id="readoutX2Y" class="readout-val">-</span></div>
+                <div class="readout-row"><span class="readout-label">ΔX:</span> <span id="readoutDx" class="readout-val">-</span></div>
+                <div class="readout-row"><span class="readout-label">1/ΔX:</span> <span id="readoutInvDx" class="readout-val">-</span></div>
+                <div class="readout-row"><span class="readout-label">ΔY:</span> <span id="readoutDy" class="readout-val">-</span></div>
+              </div>
+
+              <h4>Пределы шкалы</h4>
+              <div class="form-row">
+                <label>Автоматические пределы:</label>
+                <input type="checkbox" id="plotAutoLimits" checked>
+              </div>
+              <div id="manualLimitsSection" class="form-grid-2 disabled">
+                <div class="form-row"><label>Xmin:</label><input type="text" id="plotXmin" placeholder="0"></div>
+                <div class="form-row"><label>Xmax:</label><input type="text" id="plotXmax" placeholder="3мс"></div>
+                <div class="form-row"><label>Ymin:</label><input type="text" id="plotYmin" placeholder="-2.5В"></div>
+                <div class="form-row"><label>Ymax:</label><input type="text" id="plotYmax" placeholder="2.5В"></div>
+              </div>
+            </div>
+
+            <!-- Секция для CURSOR_INFO -->
+            <div id="cursorInfoSpecificProps" class="panel-section widget-subprops">
+              <h4>Привязка инфо курсоров</h4>
+              <div class="form-row">
+                <label>Целевой график:</label>
+                <select id="selectCursorTargetPlot" class="app-select"></select>
+              </div>
+              <h4>Шрифт измерений</h4>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Шрифт дельт (px):</label>
+                  <input type="number" id="propCursorInfoFontSize" value="16" min="10" max="36">
+                </div>
+                <div class="form-row">
+                  <label>Заголовок (px):</label>
+                  <input type="number" id="propCursorInfoTitleFontSize" value="15" min="10" max="32">
+                </div>
+              </div>
+              <div class="form-row">
+                <label>Семейство шрифта:</label>
+                <select id="propCursorInfoFontFamily" class="app-select">
+                  <option value="Consolas">Consolas (Четкий моно)</option>
+                  <option value="Segoe UI">Segoe UI (Интерфейсный)</option>
+                  <option value="Fira Code">Fira Code (Технический)</option>
+                  <option value="Arial">Arial (Стандартный)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <button id="btnDeleteSelectedWidget" class="btn btn-danger btn-full">Удалить виджет (Delete)</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- СТРОКА СОСТОЯНИЯ (STATUS BAR) -->
+    <footer class="app-footer">
+      <div class="footer-left">
+        <span class="status-indicator online"></span>
+        <span id="statusMessage">Готов к работе</span>
+      </div>
+      <div class="footer-right">
+        <!-- Кнопки управления зумом -->
+        <div class="footer-zoom-controls">
+          <button id="btnZoomOut" class="btn-zoom" title="Уменьшить масштаб">-</button>
+          <span id="canvasZoomLabel" class="zoom-text" title="Кликните для сброса масштаба на 100%">100%</span>
+          <button id="btnZoomIn" class="btn-zoom" title="Увеличить масштаб">+</button>
+          <button id="btnZoomFit" class="btn-zoom btn-zoom-fit" title="Вписать в размер окна (Fit)">⛶ По размеру</button>
+        </div>
+        <span class="footer-sep">|</span>
+        <span id="canvasSizeLabel">1920 × 1080 px</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Главный скрипт логики редактора -->
+  <script src="static/app.js?v=2"></script>
+</body>
+</html>
+

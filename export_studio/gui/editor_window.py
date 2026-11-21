@@ -52,6 +52,7 @@ from export_studio.engine.presets import (
 )
 from export_studio.engine.themes import get_theme_palette
 from export_studio.engine.formatters import format_time_si, format_freq_si, format_voltage_si
+from export_studio.gui.bridge import StudioBridgeApi
 
 
 class AddTraceDialog(ctk.CTkToplevel):
@@ -196,6 +197,11 @@ class ExportStudioWindow:
         self.snapshot = snapshot or create_demo_snapshot()
         self.template = copy.deepcopy(template or create_standard_scope_preset())
         self.renderer = StudioRenderer()
+        self.bridge_api = StudioBridgeApi(
+            snapshot=self.snapshot,
+            template=self.template,
+            renderer=self.renderer
+        )
 
         # Стек истории изменений для Undo / Redo
         self.undo_stack: List[str] = []
@@ -1463,14 +1469,44 @@ class ExportStudioWindow:
             self.renderer.export_to_file(self.snapshot, self.template, file_path, format=fmt)
             messagebox.showinfo("Экспорт завершен", f"Файл успешно сохранен:\n{file_path}")
 
-    def run(self) -> None:
-        """Запуск главного цикла событий (для автономного запуска)."""
-        self.root.mainloop()
+    def run(self, debug: bool = False) -> None:
+        """
+        Запуск окна приложения через pywebview с гибридным стеком Fabric.js + KaTeX.
+        """
+        try:
+            import webview
+            web_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "web"))
+            index_path = os.path.join(web_dir, "index.html")
+            self.bridge_api.snapshot = self.snapshot
+            self.bridge_api.template = self.template
+
+            window = webview.create_window(
+                title="Export Studio — Мастер экспорта отчетов и изображений",
+                url=index_path,
+                js_api=self.bridge_api,
+                width=1400,
+                height=880,
+                min_size=(1050, 680),
+            )
+            self.bridge_api.set_window(window)
+            self.webview_window = window
+            webview.start(debug=debug)
+        except Exception:
+            # Резервный запуск Tkinter если pywebview недоступен
+            if hasattr(self, "root") and self.root:
+                self.root.mainloop()
 
 
 def open_export_studio(snapshot: Optional[ExportDataSnapshot] = None,
                        template: Optional[LayoutTemplate] = None,
-                       parent: Optional[tk.Widget] = None) -> ExportStudioWindow:
-    """Точка входа для вызова студии из любого внешнего приложения."""
+                       parent: Optional[tk.Widget] = None,
+                       run_window: bool = True,
+                       debug: bool = False) -> ExportStudioWindow:
+    """
+    Точка входа для вызова студии из любого внешнего приложения или CLI.
+    Запускает нативное окно через pywebview + Fabric.js.
+    """
     win = ExportStudioWindow(snapshot=snapshot, template=template, parent=parent)
+    if run_window:
+        win.run(debug=debug)
     return win

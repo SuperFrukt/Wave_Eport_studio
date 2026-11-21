@@ -136,8 +136,18 @@ class StudioRenderer:
 
         # Опциональный заголовок плашки
         if widget.title:
-            font = self.get_font(size=12, bold=True)
-            draw.text((x + 12, y + 8), widget.title, fill=palette.text_secondary, font=font)
+            title_sz = int(widget.style.get("title_font_size", 12))
+            title_align = widget.style.get("title_align", "left")
+            font = self.get_font(size=title_sz, bold=True)
+            bbox = draw.textbbox((0, 0), widget.title, font=font)
+            title_w = bbox[2] - bbox[0]
+            if title_align == "center":
+                title_x = x + (w - title_w) // 2
+            elif title_align == "right":
+                title_x = x + w - title_w - 14
+            else:
+                title_x = x + 14
+            draw.text((title_x, y + 8), widget.title, fill=palette.text_secondary, font=font)
 
     def _render_plot_widget(self, master_img: Image.Image, widget: WidgetConfig,
                             snapshot: ExportDataSnapshot, palette: ThemePalette, dpi: int) -> None:
@@ -176,7 +186,8 @@ class StudioRenderer:
             spine.set_color(palette.plot_spine)
             spine.set_linewidth(0.8)
 
-        ax.tick_params(colors=palette.text_secondary, labelsize=8)
+        axis_font_size = float(widget.style.get("axis_font_size", 9))
+        ax.tick_params(colors=palette.text_secondary, labelsize=axis_font_size)
 
         show_grid = binding.get("show_grid", True)
         if show_grid:
@@ -216,9 +227,9 @@ class StudioRenderer:
         if binding.get("show_labels", True) and traces:
             first_t = traces[0]
             ax.set_xlabel(first_t.x_label + (f" ({first_t.x_unit})" if first_t.x_unit else ""),
-                          color=palette.text_secondary, fontsize=9)
+                          color=palette.text_secondary, fontsize=axis_font_size)
             ax.set_ylabel(first_t.y_label + (f" ({first_t.y_unit})" if first_t.y_unit else ""),
-                          color=palette.text_secondary, fontsize=9)
+                          color=palette.text_secondary, fontsize=axis_font_size)
 
         # 1. Отрисовка курсоров, привязанных к конкретно этому графику
         plot_cursors = binding.get("cursors", {})
@@ -490,9 +501,11 @@ class StudioRenderer:
 
         start_y = y + (26 if widget.title else pad)
         curr_y = start_y
-        font_header = self.get_font(size=11, bold=True)
-        font_label = self.get_font(size=11, bold=False)
-        font_val = self.get_font(size=11, bold=True)
+        info_sz = int(widget.style.get("font_size", 11))
+        title_sz = int(widget.style.get("title_font_size", 11))
+        font_header = self.get_font(size=title_sz, bold=True)
+        font_label = self.get_font(size=info_sz, bold=False)
+        font_val = self.get_font(size=info_sz, bold=True)
         accent_color = "#00E5FF" if palette == get_theme_palette(ThemeMode.DARK) else "#0284C7"
 
         lines_to_draw: List[Tuple[str, str, str]] = []
@@ -527,8 +540,14 @@ class StudioRenderer:
                     fmt_dx = format_freq_si(dx) if is_freq else format_time_si(dx)
                     fmt_inv = format_time_si(inv_dx) if is_freq else format_freq_si(inv_dx)
 
-                    lines_to_draw.append(("X1:", fmt_x1, palette.text_primary))
-                    lines_to_draw.append(("X2:", fmt_x2, palette.text_primary))
+                    y1_at_x1 = np.interp(x1, traces[0].x_data, traces[0].y_data) if traces and len(traces[0].x_data) > 0 else None
+                    y2_at_x2 = np.interp(x2, traces[0].x_data, traces[0].y_data) if traces and len(traces[0].x_data) > 0 else None
+                    y_unit = traces[0].y_unit if traces and traces[0].y_unit else "В"
+                    val_x1_str = f"{fmt_x1} (Y: {format_voltage_si(float(y1_at_x1), y_unit)})" if y1_at_x1 is not None else fmt_x1
+                    val_x2_str = f"{fmt_x2} (Y: {format_voltage_si(float(y2_at_x2), y_unit)})" if y2_at_x2 is not None else fmt_x2
+
+                    lines_to_draw.append(("X1:", val_x1_str, palette.text_primary))
+                    lines_to_draw.append(("X2:", val_x2_str, palette.text_primary))
                     lines_to_draw.append(("ΔX:", fmt_dx, accent_color))
                     if not is_freq:
                         lines_to_draw.append(("1/ΔX:", fmt_inv, accent_color))

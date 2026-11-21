@@ -1,0 +1,2245 @@
+/**
+ * Export Studio — Interactive Fabric.js Web Editor Engine
+ * Обеспечивает автономное интерактивное редактирование холста с 60+ FPS,
+ * осями координат, интерактивными курсорами (X1, X2, Y1, Y2), зуммированием (Fit to Screen / Wheel Zoom),
+ * масштабированием курсоров при изменении размера графика, редактированием названий кривых,
+ * и универсальным парсером чисел с приставками СИ, запятыми и исправлением опечаток раскладки (ь -> m, r -> к).
+ */
+
+(function () {
+  'use strict';
+
+  // ── ГЛОБАЛЬНОЕ СОСТОЯНИЕ РЕДАКТОРА ─────────────────────────────────────────
+  const state = {
+    canvas: null,
+    template: null,
+    snapshot: null,
+    palettes: {},
+    currentTheme: 'dark',
+    selectedObject: null,
+    isUpdatingUI: false,
+    undoStack: [],
+    redoStack: [],
+    maxHistory: 50,
+    guides: { x: null, y: null },
+    zoomLevel: 1.0,
+    plotCursors: {}, // plotId -> { x1, x2, y1, y2 }
+  };
+
+  // ── ИНЖЕНЕРНЫЙ ПАРСЕР ЧИСЕЛ С ПРИСТАВКАМИ И ИСПРАВЛЕНИЕМ РАСКЛАДКИ ────────
+  /**
+   * Принимает строку с числом и инженерной приставкой:
+   * '1,5мс', '1.5ms', '1.5ь', '500мкс', '500us', '10к', '10r', '2,2В', '-1.5в', '0,001'
+   * Распознает точку и запятую, русские и английские буквы, а также опечатки раскладки клавиатуры.
+   */
+  function parseEngineeringNumber(str) {
+    if (str === null || str === undefined) return null;
+    let s = String(str).trim().replace(',', '.').toLowerCase();
+    if (!s) return null;
+
+    // Извлекаем мантиссу числа и буквенный суффикс
+    const m = s.match(/^([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?)(.*)$/);
+    if (!m) return null;
+
+    const num = parseFloat(m[1]);
+    if (isNaN(num)) return null;
+
+    let suffix = m[2].trim();
+    if (!suffix) return num;
+
+    let mult = 1.0;
+
+    // 1. Нано (н, n, нс, ns, y)
+    if (suffix.startsWith('нс') || suffix.startsWith('ns') || suffix.startsWith('y') || suffix === 'н' || suffix === 'n') {
+      mult = 1e-9;
+    }
+    // 2. Микро (мк, u, µ, us, мкс)
+    else if (suffix.startsWith('мк') || suffix.startsWith('us') || suffix.startsWith('мкс') || suffix.startsWith('µ') || suffix === 'u') {
+      mult = 1e-6;
+    }
+    // 3. Милли (мс, ms, ьс, m, ь, v, мв, mv):
+    // Русская клавиша 'ь' соответствует клавише 'm' на клавиатуре!
+    else if (suffix.startsWith('мс') || suffix.startsWith('ms') || suffix.startsWith('ьс') || suffix === 'ь' || suffix === 'm' || suffix.startsWith('мв') || suffix.startsWith('mv')) {
+      mult = 1e-3;
+    }
+    // 4. Мега (мгц, mhz, meg)
+    else if (suffix.startsWith('мгц') || suffix.startsWith('mhz') || suffix.startsWith('meg')) {
+      mult = 1e6;
+    }
+    // 5. Кило (к, k, r, кгц, khz, кв, kv):
+    // Английская клавиша 'r' соответствует русской 'к'!
+    else if (suffix.startsWith('к') || suffix.startsWith('k') || suffix.startsWith('r')) {
+      mult = 1e3;
+    }
+    // 6. Гига (г, g, ггц, ghz)
+    else if (suffix.startsWith('ггц') || suffix.startsWith('ghz') || suffix === 'г' || suffix === 'g') {
+      mult = 1e9;
+    }
+    // 7. Пико (п, p, пс, ps)
+    else if (suffix.startsWith('пс') || suffix.startsWith('ps') || suffix === 'п' || suffix === 'p') {
+      mult = 1e-12;
+    }
+
+    return num * mult;
+  }
+
+  // ── ВСПОМОГАТЕЛЬНЫЕ ФОРМАТТЕРЫ СИ ──────────────────────────────────────────
+  function formatSi(value, unit = '', decimals = 2) {
+    if (value === null || value === undefined || isNaN(value)) return '-';
+    const abs = Math.abs(value);
+    if (abs === 0) return `0 ${unit}`.trim();
+    if (abs >= 1e9) return `${(value / 1e9).toFixed(decimals)} Г${unit}`.trim();
+    if (abs >= 1e6) return `${(value / 1e6).toFixed(decimals)} М${unit}`.trim();
+    if (abs >= 1e3) return `${(value / 1e3).toFixed(decimals)} к${unit}`.trim();
+    if (abs >= 1) return `${value.toFixed(decimals)} ${unit}`.trim();
+    if (abs >= 1e-3) return `${(value * 1e3).toFixed(decimals)} м${unit}`.trim();
+    if (abs >= 1e-6) return `${(value * 1e6).toFixed(decimals)} мкс`.trim();
+    if (abs >= 1e-9) return `${(value * 1e9).toFixed(decimals)} нс`.trim();
+    return `${value.toExponential(decimals)} ${unit}`.trim();
+  }
+
+  function formatFreq(freqHz) {
+    if (freqHz === null || isNaN(freqHz) || !isFinite(freqHz)) return '-';
+    if (freqHz >= 1e6) return `${(freqHz / 1e6).toFixed(3)} МГц`;
+    if (freqHz >= 1e3) return `${(freqHz / 1e3).toFixed(3)} кГц`;
+    return `${freqHz.toFixed(1)} Гц`;
+  }
+
+  // Интерполяция значения Y по координате X для произвольной кривой
+  function getTraceYAtX(trace, xTarget) {
+    if (!trace || !trace.x_data || !trace.y_data || trace.x_data.length === 0) return null;
+    const xArr = trace.x_data;
+    const yArr = trace.y_data;
+    const n = xArr.length;
+    if (xTarget <= xArr[0]) return yArr[0];
+    if (xTarget >= xArr[n - 1]) return yArr[n - 1];
+
+    let low = 0, high = n - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (xArr[mid] === xTarget) return yArr[mid];
+      if (xArr[mid] < xTarget) low = mid + 1;
+      else high = mid - 1;
+    }
+    const i0 = Math.max(0, high);
+    const i1 = Math.min(n - 1, low);
+    if (i0 === i1 || xArr[i1] === xArr[i0]) return yArr[i0];
+    const t = (xTarget - xArr[i0]) / (xArr[i1] - xArr[i0]);
+    return yArr[i0] + t * (yArr[i1] - yArr[i0]);
+  }
+
+  // ── ДЕМОНСТРАЦИОННЫЙ СНИМОК ДАННЫХ ─────────────────────────────────────────
+  function createDemoSnapshot() {
+    const t = [];
+    const v1 = [];
+    const v2 = [];
+    for (let i = 0; i < 600; i++) {
+      const time = (i / 600) * 0.003;
+      t.push(time);
+      v1.push(Math.sin(2 * Math.PI * 1000 * time));
+      v2.push(2.2 * Math.sin(2 * Math.PI * 1000 * time - 0.2));
+    }
+    return {
+      device: { vendor: 'Hantek', model: 'DSO2D10', serial: 'HTK-2026-X88', firmware: '3.2.14' },
+      session: { title: 'Протокол испытаний УЗЧ-01', operator: 'Ведущий инженер', dut_name: 'Усилитель УЗЧ-01' },
+      traces: {
+        ch1: { trace_id: 'ch1', name: 'CH1 (Вход генератора)', color: '#FFD700', x_data: t, y_data: v1, x_unit: 'с', y_unit: 'В', x_label: 'Время', y_label: 'Напряжение' },
+        ch2: { trace_id: 'ch2', name: 'CH2 (Выход усилителя)', color: '#00E5FF', x_data: t, y_data: v2, x_unit: 'с', y_unit: 'В', x_label: 'Время', y_label: 'Напряжение' },
+      },
+      metrics: {
+        vpp: { key: 'vpp', title: 'Размах Vpp', formatted_value: '4.42 В' },
+        freq: { key: 'freq', title: 'Частота', formatted_value: '1.000 кГц' },
+        thd: { key: 'thd', title: 'КНИ (THD)', formatted_value: '0.032 %' },
+      },
+      variables: {
+        'device.vendor': 'Hantek', 'device.model': 'DSO2D10',
+        'session.title': 'Протокол испытаний', 'session.operator': 'Ведущий инженер',
+        'metric.vpp': '4.42 В', 'metric.freq': '1.000 кГц', 'metric.thd': '0.032 %',
+        'date': new Date().toLocaleDateString('ru-RU'),
+      }
+    };
+  }
+
+  // ── ПАЛИТРЫ ТЕМ ПО УМОЛЧАНИЮ ───────────────────────────────────────────────
+  const DEFAULT_PALETTES = {
+    dark: {
+      bg_canvas: '#121214', bg_card: '#1A1A1E', border_card: '#2E2E36',
+      text_primary: '#FFFFFF', text_secondary: '#94A3B8',
+      grid_major: '#33333F', grid_minor: '#23232B', axis_line: '#444452',
+      plot_bg: '#0A0A0C',
+      trace_colors: ['#FFD700', '#00E5FF', '#FF5252', '#69F0AE'],
+    },
+    light: {
+      bg_canvas: '#F8F9FA', bg_card: '#FFFFFF', border_card: '#D0D5DD',
+      text_primary: '#0F172A', text_secondary: '#64748B',
+      grid_major: '#CBD5E1', grid_minor: '#E2E8F0', axis_line: '#94A3B8',
+      plot_bg: '#FFFFFF',
+      trace_colors: ['#D97706', '#0284C7', '#DC2626', '#059669'],
+    },
+    print_bw: {
+      bg_canvas: '#FFFFFF', bg_card: '#FFFFFF', border_card: '#000000',
+      text_primary: '#000000', text_secondary: '#444444',
+      grid_major: '#999999', grid_minor: '#DDDDDD', axis_line: '#000000',
+      plot_bg: '#FFFFFF',
+      trace_colors: ['#000000', '#444444', '#777777'],
+    },
+    blueprint: {
+      bg_canvas: '#0B2545', bg_card: '#133C55', border_card: '#38BDF8',
+      text_primary: '#E0F2FE', text_secondary: '#7DD3FC',
+      grid_major: '#1E5F74', grid_minor: '#184D60', axis_line: '#38BDF8',
+      plot_bg: '#081C30',
+      trace_colors: ['#38BDF8', '#FACC15', '#F43F5E', '#4ADE80'],
+    }
+  };
+
+  // ── ИНИЦИАЛИЗАЦИЯ И СВЯЗЬ С PYWEBVIEW ───────────────────────────────────────
+  async function initApp() {
+    state.palettes = DEFAULT_PALETTES;
+    initFabricCanvas();
+    setupEventListeners();
+    setupKeyboardShortcuts();
+
+    if (window.pywebview?.api) {
+      await loadDataFromBridge();
+    } else {
+      window.addEventListener('pywebviewready', async () => {
+        await loadDataFromBridge();
+      });
+      setTimeout(() => {
+        if (!state.snapshot) {
+          loadFallbackData();
+        }
+      }, 500);
+    }
+
+    window.addEventListener('resize', () => {
+      fitCanvasToViewport();
+    });
+  }
+
+  async function loadDataFromBridge() {
+    try {
+      showStatus('Синхронизация с Python...');
+      const bridge = window.pywebview.api;
+      
+      const [snap, tmpl, pals] = await Promise.all([
+        bridge.get_snapshot_data(),
+        bridge.get_template(),
+        bridge.get_theme_palettes().catch(() => null),
+      ]);
+
+      state.snapshot = snap;
+      state.template = tmpl;
+      if (pals && Object.keys(pals).length > 0) {
+        state.palettes = pals;
+      }
+      if (tmpl?.canvas?.theme) {
+        state.currentTheme = tmpl.canvas.theme;
+      }
+
+      applyTemplateToCanvas(state.template);
+      saveUndoState();
+      updateSnapshotInfoUI();
+      fitCanvasToViewport();
+      showStatus('Готов к работе');
+    } catch (e) {
+      console.error('Ошибка загрузки данных через мост:', e);
+      loadFallbackData();
+    }
+  }
+
+  function loadFallbackData() {
+    state.snapshot = createDemoSnapshot();
+    state.template = {
+      template_id: 'preset_standard_scope',
+      name: 'Стандартный шаблон',
+      canvas: { width: 1920, height: 1080, theme: 'dark', grid_snap: true, grid_size: 20 },
+      widgets: [
+        {
+          widget_id: 'header_text',
+          widget_type: 'text',
+          rect: [40, 20, 1100, 40],
+          z_order: 1,
+          style: { text: '{session.title} — {device.model}', font_size: 22, text_color: '#00E5FF', font_weight: 'bold' }
+        },
+        {
+          widget_id: 'main_plot',
+          widget_type: 'plot',
+          title: 'ОСЦИЛЛОГРАММА (ВРЕМЕННАЯ ОБЛАСТЬ)',
+          rect: [40, 80, 1340, 950],
+          z_order: 2,
+          binding: {
+            trace_ids: ['ch1', 'ch2'],
+            auto_x: true, auto_y: true,
+            cursors: { mode: 'XY', source: 'ch1', x1: 0.0005, x2: 0.0018, y1: -0.8, y2: 1.2 }
+          }
+        },
+        {
+          widget_id: 'cursor_info_1',
+          widget_type: 'cursor_info',
+          title: 'КУРСОРНЫЕ ИЗМЕРЕНИЯ',
+          rect: [1410, 80, 470, 160],
+          z_order: 3,
+          binding: { plot_id: 'main_plot' }
+        },
+        {
+          widget_id: 'formula_thd',
+          widget_type: 'math',
+          title: 'РАСЧЕТНАЯ ФОРМУЛА',
+          rect: [1410, 260, 470, 140],
+          z_order: 4,
+          style: { formula: 'THD = \\frac{\\sqrt{U_2^2 + U_3^2 + \\dots}}{U_1} \\cdot 100\\%', font_size: 20, color: '#00E5FF' }
+        }
+      ]
+    };
+    applyTemplateToCanvas(state.template);
+    saveUndoState();
+    updateSnapshotInfoUI();
+    fitCanvasToViewport();
+    showStatus('Режим автономной отладки');
+  }
+
+  // ── НАСТРОЙКА FABRIC CANVAS ────────────────────────────────────────────────
+  function initFabricCanvas() {
+    const canvasEl = document.getElementById('fabricCanvas');
+    state.canvas = new fabric.Canvas(canvasEl, {
+      width: 1920,
+      height: 1080,
+      backgroundColor: '#121214',
+      preserveObjectStacking: true,
+      selection: true,
+      fireRightClick: true,
+      stopContextMenu: true,
+    });
+
+    fabric.Object.prototype.transparentCorners = false;
+    fabric.Object.prototype.cornerColor = '#00E5FF';
+    fabric.Object.prototype.cornerStrokeColor = '#FFFFFF';
+    fabric.Object.prototype.borderColor = '#00E5FF';
+    fabric.Object.prototype.cornerSize = 9;
+    fabric.Object.prototype.cornerStyle = 'rect';
+    fabric.Object.prototype.borderScaleFactor = 1.5;
+
+    fabric.Object.prototype.setControlsVisibility({
+      tl: true, tr: true, bl: true, br: true,
+      ml: true, mr: true, mt: true, mb: true,
+      mtr: true,
+    });
+
+    state.canvas.on('selection:created', onObjectSelected);
+    state.canvas.on('selection:updated', onObjectSelected);
+    state.canvas.on('selection:cleared', onSelectionCleared);
+    state.canvas.on('object:moving', onObjectMovingHandler);
+    state.canvas.on('object:scaling', onObjectScalingHandler);
+    state.canvas.on('object:modified', onObjectModified);
+    state.canvas.on('after:render', renderSmartGuides);
+
+    state.canvas.on('mouse:down', function (opt) {
+      if (opt.target?.isPlotCursor) {
+        state._activePlotCursor = opt.target;
+        state._parentPlotOfCursor = opt.target.targetPlotId;
+      }
+    });
+
+    state.canvas.on('mouse:up', function (opt) {
+      if (state._activePlotCursor && state._parentPlotOfCursor) {
+        const plotId = state._parentPlotOfCursor;
+        const plotObj = state.canvas.getObjects().find(o => o.widgetId === plotId);
+        if (plotObj) {
+          state.canvas.setActiveObject(plotObj);
+          state.selectedObject = plotObj;
+          updateInspectorFromSelectedObject(plotObj);
+          state.canvas.requestRenderAll();
+        }
+        state._activePlotCursor = null;
+        state._parentPlotOfCursor = null;
+        saveUndoState();
+      }
+    });
+
+    state.canvas.on('mouse:wheel', function (opt) {
+      const delta = opt.e.deltaY;
+      let zoom = state.zoomLevel * (delta < 0 ? 1.08 : 0.92);
+      setZoomLevel(zoom);
+      opt.e.preventDefault();
+      opt.e.stopPropagation();
+    });
+  }
+
+  // ── ЗУММИРОВАНИЕ И МАСШТАБИРОВАНИЕ ХОЛСТА ──────────────────────────────────
+  function setZoomLevel(newZoom) {
+    newZoom = Math.max(0.15, Math.min(3.0, newZoom));
+    state.zoomLevel = newZoom;
+
+    const origW = state.template?.canvas?.width || 1920;
+    const origH = state.template?.canvas?.height || 1080;
+
+    state.canvas.setDimensions({
+      width: Math.round(origW * newZoom),
+      height: Math.round(origH * newZoom),
+    });
+    state.canvas.setZoom(newZoom);
+
+    const zoomLbl = document.getElementById('canvasZoomLabel');
+    if (zoomLbl) zoomLbl.textContent = `${Math.round(newZoom * 100)}%`;
+  }
+
+  function fitCanvasToViewport() {
+    const vp = document.getElementById('canvasViewport');
+    if (!vp) return;
+
+    const pad = 60;
+    const availW = Math.max(200, vp.clientWidth - pad);
+    const availH = Math.max(200, vp.clientHeight - pad);
+
+    const origW = state.template?.canvas?.width || 1920;
+    const origH = state.template?.canvas?.height || 1080;
+
+    const scale = Math.min(availW / origW, availH / origH, 1.0);
+    setZoomLevel(scale);
+  }
+
+  // ── ОБРАБОТЧИК МАСШТАБИРОВАНИЯ (Scaling) ВИДЖЕТОВ И КУРСОРОВ ───────────────
+  function onObjectScalingHandler(e) {
+    const target = e.target;
+    if (!target) return;
+
+    if (target.widgetType === 'plot') {
+      updatePlotCursorsDuringScaling(target);
+    }
+  }
+
+  function updatePlotCursorsDuringScaling(plotObj) {
+    const plotId = plotObj.widgetId;
+    const curs = state.plotCursors[plotId];
+    if (!curs || !plotObj._currentLimits) return;
+
+    const lim = plotObj._currentLimits;
+    const currentW = plotObj.width * (plotObj.scaleX || 1);
+    const currentH = plotObj.height * (plotObj.scaleY || 1);
+
+    const plotW = Math.max(50, currentW - lim.padLeft - lim.padRight);
+    const plotH = Math.max(50, currentH - lim.padTop - lim.padBottom);
+
+    const plotAbsLeft = plotObj.left + lim.padLeft;
+    const plotAbsTop = plotObj.top + lim.padTop;
+
+    const cCfg = plotObj.widgetConfig?.binding?.cursors || {};
+
+    if (curs.x1 && cCfg.x1 !== undefined) {
+      curs.x1.left = plotAbsLeft + ((cCfg.x1 - lim.xmin) / lim.xSpan) * plotW;
+      curs.x1.top = plotAbsTop - 18;
+      curs.x1.setCoords();
+    }
+    if (curs.x2 && cCfg.x2 !== undefined) {
+      curs.x2.left = plotAbsLeft + ((cCfg.x2 - lim.xmin) / lim.xSpan) * plotW;
+      curs.x2.top = plotAbsTop - 18;
+      curs.x2.setCoords();
+    }
+    if (curs.y1 && cCfg.y1 !== undefined) {
+      curs.y1.left = plotAbsLeft - 28;
+      curs.y1.top = plotAbsTop + plotH - ((cCfg.y1 - lim.ymin) / lim.ySpan) * plotH;
+      curs.y1.setCoords();
+    }
+    if (curs.y2 && cCfg.y2 !== undefined) {
+      curs.y2.left = plotAbsLeft - 28;
+      curs.y2.top = plotAbsTop + plotH - ((cCfg.y2 - lim.ymin) / lim.ySpan) * plotH;
+      curs.y2.setCoords();
+    }
+  }
+
+  // ── ОБРАБОТЧИК ПЕРЕМЕЩЕНИЯ ОБЪЕКТОВ (КУРСОРЫ + ВИДЖЕТЫ + GUIDES) ───────────
+  function onObjectMovingHandler(e) {
+    const target = e.target;
+    if (!target) return;
+
+    if (target.isPlotCursor) {
+      handlePlotCursorMoving(target);
+      return;
+    }
+
+    if (target.widgetType === 'plot') {
+      const prevL = target._prevLeft !== undefined ? target._prevLeft : target.left;
+      const prevT = target._prevTop !== undefined ? target._prevTop : target.top;
+      const dL = target.left - prevL;
+      const dT = target.top - prevT;
+
+      target._prevLeft = target.left;
+      target._prevTop = target.top;
+
+      shiftPlotCursors(target.widgetId, dL, dT);
+    }
+
+    handleSmartGuides(target);
+  }
+
+  function handlePlotCursorMoving(cursorObj) {
+    const plotId = cursorObj.targetPlotId;
+    const plotW = state.canvas.getObjects().find(o => o.widgetId === plotId);
+    if (!plotW || !plotW._currentLimits || !plotW.widgetConfig) return;
+
+    const lim = plotW._currentLimits;
+    const plotCfg = plotW.widgetConfig;
+    plotCfg.binding = plotCfg.binding || {};
+    plotCfg.binding.cursors = plotCfg.binding.cursors || {};
+    const cursors = plotCfg.binding.cursors;
+
+    const plotAbsLeft = plotW.left + lim.padLeft;
+    const plotAbsRight = plotAbsLeft + lim.plotW;
+    const plotAbsTop = plotW.top + lim.padTop;
+    const plotAbsBottom = plotAbsTop + lim.plotH;
+
+    if (cursorObj.cursorType === 'X') {
+      if (cursorObj.left < plotAbsLeft) cursorObj.left = plotAbsLeft;
+      if (cursorObj.left > plotAbsRight) cursorObj.left = plotAbsRight;
+      cursorObj.top = plotAbsTop - 18;
+
+      const ratio = (cursorObj.left - plotAbsLeft) / lim.plotW;
+      const val = lim.xmin + ratio * (lim.xmax - lim.xmin);
+
+      if (cursorObj.cursorId === 'x1') cursors.x1 = val;
+      if (cursorObj.cursorId === 'x2') cursors.x2 = val;
+
+    } else if (cursorObj.cursorType === 'Y') {
+      if (cursorObj.top < plotAbsTop) cursorObj.top = plotAbsTop;
+      if (cursorObj.top > plotAbsBottom) cursorObj.top = plotAbsBottom;
+      cursorObj.left = plotAbsLeft - 28;
+
+      const ratio = (plotAbsBottom - cursorObj.top) / lim.plotH;
+      const val = lim.ymin + ratio * (lim.ymax - lim.ymin);
+
+      if (cursorObj.cursorId === 'y1') cursors.y1 = val;
+      if (cursorObj.cursorId === 'y2') cursors.y2 = val;
+    }
+
+    updateCursorReadouts(cursors, plotCfg);
+    updateCursorInputFields(cursors, plotCfg);
+    updateAllCursorInfoWidgets(plotId);
+    state.canvas.requestRenderAll();
+  }
+
+  function shiftPlotCursors(plotId, dL, dT) {
+    const curs = state.plotCursors[plotId];
+    if (!curs) return;
+    Object.values(curs).forEach(cObj => {
+      if (cObj) {
+        cObj.left += dL;
+        cObj.top += dT;
+        cObj.setCoords();
+      }
+    });
+  }
+
+  function handleSmartGuides(target) {
+    const snapDist = 7;
+    const canvasW = state.canvas.width / state.zoomLevel;
+    const canvasH = state.canvas.height / state.zoomLevel;
+    state.guides.x = null;
+    state.guides.y = null;
+
+    const tBounds = target.getBoundingRect();
+    const tLeft = tBounds.left;
+    const tCenter = tBounds.left + tBounds.width / 2;
+    const tRight = tBounds.left + tBounds.width;
+    const tTop = tBounds.top;
+    const tMiddle = tBounds.top + tBounds.height / 2;
+    const tBottom = tBounds.top + tBounds.height;
+
+    if (Math.abs(tCenter - canvasW / 2) < snapDist) {
+      target.left += (canvasW / 2 - tCenter);
+      state.guides.x = canvasW / 2;
+    }
+    if (Math.abs(tMiddle - canvasH / 2) < snapDist) {
+      target.top += (canvasH / 2 - tMiddle);
+      state.guides.y = canvasH / 2;
+    }
+
+    const objects = state.canvas.getObjects();
+    for (const obj of objects) {
+      if (obj === target || obj.isPlotCursor || obj.name === 'guideLine') continue;
+      const oBounds = obj.getBoundingRect();
+      const oLeft = oBounds.left;
+      const oCenter = oBounds.left + oBounds.width / 2;
+      const oRight = oBounds.left + oBounds.width;
+      const oTop = oBounds.top;
+      const oMiddle = oBounds.top + oBounds.height / 2;
+      const oBottom = oBounds.top + oBounds.height;
+
+      if (Math.abs(tLeft - oLeft) < snapDist) {
+        target.left += (oLeft - tLeft); state.guides.x = oLeft;
+      } else if (Math.abs(tCenter - oCenter) < snapDist) {
+        target.left += (oCenter - tCenter); state.guides.x = oCenter;
+      } else if (Math.abs(tRight - oRight) < snapDist) {
+        target.left += (oRight - tRight); state.guides.x = oRight;
+      }
+
+      if (Math.abs(tTop - oTop) < snapDist) {
+        target.top += (oTop - tTop); state.guides.y = oTop;
+      } else if (Math.abs(tMiddle - oMiddle) < snapDist) {
+        target.top += (oMiddle - tMiddle); state.guides.y = oMiddle;
+      } else if (Math.abs(tBottom - oBottom) < snapDist) {
+        target.top += (oBottom - tBottom); state.guides.y = oBottom;
+      }
+    }
+    state.canvas.requestRenderAll();
+  }
+
+  function renderSmartGuides() {
+    const ctx = state.canvas.getContext();
+    if (!ctx) return;
+    ctx.save();
+    ctx.strokeStyle = '#00E5FF';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+
+    const canvasH = state.canvas.height / state.zoomLevel;
+    const canvasW = state.canvas.width / state.zoomLevel;
+
+    if (state.guides.x !== null) {
+      ctx.beginPath();
+      ctx.moveTo(state.guides.x, 0);
+      ctx.lineTo(state.guides.x, canvasH);
+      ctx.stroke();
+    }
+    if (state.guides.y !== null) {
+      ctx.beginPath();
+      ctx.moveTo(0, state.guides.y);
+      ctx.lineTo(canvasW, state.guides.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function onObjectModified(e) {
+    state.guides.x = null;
+    state.guides.y = null;
+    state.canvas.requestRenderAll();
+
+    if (!e.target.isPlotCursor) {
+      if (e.target.scaleX !== 1 || e.target.scaleY !== 1) {
+        const newW = Math.round(e.target.width * (e.target.scaleX || 1));
+        const newH = Math.round(e.target.height * (e.target.scaleY || 1));
+        e.target.set({
+          width: newW,
+          height: newH,
+          scaleX: 1,
+          scaleY: 1
+        });
+        syncObjectToTemplate(e.target);
+        refreshWidget(e.target.widgetId, true);
+      } else {
+        syncObjectToTemplate(e.target);
+        updateInspectorFromSelectedObject(e.target);
+      }
+
+      if (e.target.widgetType === 'plot') {
+        e.target._prevLeft = e.target.left;
+        e.target._prevTop = e.target.top;
+      }
+    }
+    saveUndoState();
+  }
+
+  // ── РЕНДЕРИНГ ШАБЛОНА НА FABRIC CANVAS ────────────────────────────────────
+  function applyTemplateToCanvas(template) {
+    state.template = template;
+    const canvasCfg = template.canvas || { width: 1920, height: 1080, theme: 'dark' };
+    state.currentTheme = canvasCfg.theme || 'dark';
+
+    const pal = getPalette(state.currentTheme);
+    updateCanvasDimensions(canvasCfg.width, canvasCfg.height);
+
+    removeAllPlotCursors();
+    state.canvas.clear();
+    state.canvas.backgroundColor = pal.bg_canvas;
+
+    const sorted = [...(template.widgets || [])].sort((a, b) => (a.z_order || 0) - (b.z_order || 0));
+    for (const w of sorted) {
+      if (w.visible !== false) {
+        createFabricWidget(w);
+      }
+    }
+
+    state.canvas.renderAll();
+    updateThemeSelectorUI();
+  }
+
+  function getPalette(themeName) {
+    return state.palettes[themeName] || DEFAULT_PALETTES[themeName] || DEFAULT_PALETTES.dark;
+  }
+
+  function createFabricWidget(widgetConfig) {
+    const pal = getPalette(state.currentTheme);
+    const [x, y, w, h] = widgetConfig.rect;
+    let fabricObj = null;
+
+    switch (widgetConfig.widget_type) {
+      case 'text':
+        fabricObj = createTextWidget(widgetConfig, pal);
+        break;
+      case 'math':
+        fabricObj = createMathWidget(widgetConfig, pal);
+        break;
+      case 'plot':
+        fabricObj = createPlotWidget(widgetConfig, pal);
+        break;
+      case 'cursor_info':
+        fabricObj = createCursorInfoWidget(widgetConfig, pal);
+        break;
+      default:
+        fabricObj = new fabric.Rect({
+          left: x, top: y, width: w, height: h,
+          fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
+        });
+        break;
+    }
+
+    if (fabricObj) {
+      fabricObj.widgetId = widgetConfig.widget_id;
+      fabricObj.widgetType = widgetConfig.widget_type;
+      fabricObj.widgetConfig = widgetConfig;
+      fabricObj._prevLeft = x;
+      fabricObj._prevTop = y;
+      state.canvas.add(fabricObj);
+
+      if (widgetConfig.widget_type === 'plot') {
+        createPlotCursors(widgetConfig, fabricObj, pal);
+      }
+    }
+  }
+
+  // 1. Текстовый виджет (fabric.Textbox)
+  function createTextWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const style = cfg.style || {};
+    let rawText = style.text || 'Новый текст';
+    const displayText = replacePlaceholders(rawText);
+
+    const textbox = new fabric.Textbox(displayText, {
+      left: x, top: y, width: w,
+      fontSize: style.font_size || 18,
+      fill: style.text_color || pal.text_primary,
+      fontFamily: style.font_family || 'Segoe UI',
+      fontWeight: style.font_weight || 'normal',
+      textAlign: style.alignment || 'left',
+      splitByGrapheme: false,
+      editable: true,
+    });
+
+    textbox.on('changed', () => {
+      cfg.style = cfg.style || {};
+      cfg.style.text = textbox.text;
+      saveUndoState();
+    });
+
+    return textbox;
+  }
+
+  // 2. Виджет формулы LaTeX (KaTeX)
+  function createMathWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const style = cfg.style || {};
+    const formula = style.formula || 'y(t) = A \\sin(\\omega t + \\varphi)';
+    const color = style.color || pal.trace_colors[1] || '#00E5FF';
+    const fontSize = style.font_size || 22;
+
+    let mathHtml = '';
+    try {
+      mathHtml = katex.renderToString(formula, { displayMode: true, throwOnError: false });
+    } catch (e) {
+      mathHtml = `<span style="color:red">Ошибка LaTeX: ${e.message}</span>`;
+    }
+
+    const titleHtml = cfg.title ? `<div style="font-size:11px;font-weight:bold;color:${pal.text_secondary};margin-bottom:6px;text-transform:uppercase;">${cfg.title}</div>` : '';
+
+    const svgContent = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+        <foreignObject width="100%" height="100%">
+          <div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;background:${pal.bg_card};border:1px solid ${pal.border_card};border-radius:6px;color:${color};font-size:${fontSize}px;box-sizing:border-box;padding:8px;">
+            ${titleHtml}
+            <div>${mathHtml}</div>
+          </div>
+        </foreignObject>
+      </svg>
+    `;
+    const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgContent);
+
+    const img = new fabric.Image.fromURL(svgUrl, (oImg) => {
+      oImg.set({ left: x, top: y, width: w, height: h });
+      oImg.widgetId = cfg.widget_id;
+      oImg.widgetType = cfg.widget_type;
+      oImg.widgetConfig = cfg;
+    });
+    return img;
+  }
+
+  // 3. Виджет графика с осями координат, шкалами, делениями и кривыми
+  function createPlotWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const binding = cfg.binding || {};
+    const style = cfg.style || {};
+    const traceIds = binding.trace_ids || [];
+
+    const cardRect = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h,
+      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
+    });
+
+    const elements = [cardRect];
+
+    const axisFontSize = style.axis_font_size || 14;
+    const titleFontSize = style.title_font_size || 18;
+    const fontFamily = style.font_family || 'Segoe UI, Consolas, sans-serif';
+    const axisFontWeight = style.axis_bold !== false ? 'bold' : 'normal';
+
+    const titleText = cfg.title || '';
+    if (titleText) {
+      const titleAlign = style.title_align || 'left';
+      let titleLeft = 16;
+      let titleOriginX = 'left';
+      if (titleAlign === 'center') {
+        titleLeft = Math.round(w / 2);
+        titleOriginX = 'center';
+      } else if (titleAlign === 'right') {
+        titleLeft = Math.round(w - 16);
+        titleOriginX = 'right';
+      }
+      elements.push(new fabric.Text(titleText, {
+        left: titleLeft, top: 12, originX: titleOriginX,
+        fontSize: titleFontSize, fill: pal.text_primary,
+        fontFamily: fontFamily, fontWeight: 'bold', selectable: false
+      }));
+    }
+
+    const padTop = titleText ? Math.max(42, titleFontSize + 22) : 34;
+    const padBottom = Math.max(54, axisFontSize * 2 + 24);
+    const padLeft = Math.max(78, axisFontSize * 4 + 20);
+    const padRight = 24;
+
+    const plotW = Math.max(50, w - padLeft - padRight);
+    const plotH = Math.max(50, h - padTop - padBottom);
+
+    const plotBg = new fabric.Rect({
+      left: padLeft, top: padTop, width: plotW, height: plotH,
+      fill: pal.plot_bg || '#0A0A0C', stroke: pal.axis_line, strokeWidth: 1.2,
+      selectable: false
+    });
+    elements.push(plotBg);
+
+    let allX = [];
+    let allY = [];
+    let firstTrace = null;
+
+    for (const tid of traceIds) {
+      const tr = state.snapshot?.traces?.[tid];
+      if (tr && tr.x_data && tr.x_data.length > 0) {
+        if (!firstTrace) firstTrace = tr;
+        allX.push(...tr.x_data);
+        allY.push(...tr.y_data);
+      }
+    }
+
+    const dataXmin = allX.length > 0 ? Math.min(...allX) : 0;
+    const dataXmax = allX.length > 0 ? Math.max(...allX) : 0.003;
+    const dataYmin = allY.length > 0 ? Math.min(...allY) : -2.5;
+    const dataYmax = allY.length > 0 ? Math.max(...allY) : 2.5;
+
+    const autoX = binding.auto_x !== false;
+    const autoY = binding.auto_y !== false;
+
+    const xmin = autoX ? dataXmin : (binding.xmin !== undefined ? binding.xmin : dataXmin);
+    const xmax = autoX ? dataXmax : (binding.xmax !== undefined ? binding.xmax : dataXmax);
+    const ymin = autoY ? dataYmin : (binding.ymin !== undefined ? binding.ymin : dataYmin);
+    const ymax = autoY ? dataYmax : (binding.ymax !== undefined ? binding.ymax : dataYmax);
+
+    const xSpan = (xmax - xmin) || 1e-9;
+    const ySpan = (ymax - ymin) || 1e-9;
+
+    const xUnit = firstTrace?.x_unit || 'с';
+    const yUnit = firstTrace?.y_unit || 'В';
+    const xLabel = firstTrace?.x_label || 'Время';
+    const yLabel = firstTrace?.y_label || 'Напряжение';
+
+    const divX = 10;
+    const divY = 8;
+
+    // Ось X и вертикальная сетка
+    for (let i = 0; i <= divX; i++) {
+      const gx = Math.round(padLeft + (plotW / divX) * i);
+      const isCenter = (i === 5);
+
+      elements.push(new fabric.Line([gx, padTop, gx, padTop + plotH], {
+        stroke: isCenter ? pal.axis_line : pal.grid_minor,
+        strokeWidth: isCenter ? 1.2 : 0.7,
+        selectable: false,
+      }));
+
+      elements.push(new fabric.Line([gx, padTop + plotH, gx, padTop + plotH + 5], {
+        stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
+      }));
+
+      const valX = xmin + (i / divX) * xSpan;
+      const lblXStr = i === 0 ? '0' : formatSi(valX, xUnit, 1);
+      elements.push(new fabric.Text(lblXStr, {
+        left: gx, top: Math.round(padTop + plotH + 8),
+        fontSize: axisFontSize, originX: 'center', fill: pal.text_secondary,
+        fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
+      }));
+    }
+
+    // Ось Y и горизонтальная сетка
+    for (let j = 0; j <= divY; j++) {
+      const gy = Math.round(padTop + (plotH / divY) * j);
+      const isCenter = (j === 4);
+
+      elements.push(new fabric.Line([padLeft, gy, padLeft + plotW, gy], {
+        stroke: isCenter ? pal.axis_line : pal.grid_minor,
+        strokeWidth: isCenter ? 1.2 : 0.7,
+        selectable: false,
+      }));
+
+      elements.push(new fabric.Line([padLeft - 5, gy, padLeft, gy], {
+        stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
+      }));
+
+      const valY = ymax - (j / divY) * ySpan;
+      const lblYStr = formatSi(valY, yUnit, 1);
+      elements.push(new fabric.Text(lblYStr, {
+        left: Math.round(padLeft - 8), top: gy,
+        fontSize: axisFontSize, originX: 'right', originY: 'center', fill: pal.text_secondary,
+        fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
+      }));
+    }
+
+    const axisNameFontSize = Math.max(12, Math.round(axisFontSize * 1.05));
+    elements.push(new fabric.Text(`${xLabel} [${xUnit}]`, {
+      left: Math.round(padLeft + plotW / 2), top: Math.round(padTop + plotH + axisFontSize + 14),
+      fontSize: axisNameFontSize, originX: 'center', fill: pal.text_secondary,
+      fontFamily: fontFamily, fontWeight: 'bold', selectable: false
+    }));
+
+    elements.push(new fabric.Text(`${yLabel} [${yUnit}]`, {
+      left: Math.round(padLeft + 6), top: Math.round(padTop - axisNameFontSize - 8),
+      fontSize: axisNameFontSize, fill: pal.text_secondary,
+      fontFamily: fontFamily, fontWeight: 'bold', selectable: false
+    }));
+
+    let colorIdx = 0;
+    let legendOffset = padLeft + plotW - 10;
+
+    for (const tid of traceIds) {
+      const trace = state.snapshot?.traces?.[tid];
+      if (!trace || !trace.x_data || trace.x_data.length === 0) continue;
+
+      const tColor = trace.color || pal.trace_colors[colorIdx % pal.trace_colors.length];
+      colorIdx++;
+
+      const pts = [];
+      const xArr = trace.x_data;
+      const yArr = trace.y_data;
+      const step = Math.max(1, Math.floor(xArr.length / 500));
+
+      for (let i = 0; i < xArr.length; i += step) {
+        const px = padLeft + ((xArr[i] - xmin) / xSpan) * plotW;
+        const py = padTop + plotH - ((yArr[i] - ymin) / ySpan) * plotH;
+        if (px >= padLeft && px <= padLeft + plotW && py >= padTop && py <= padTop + plotH) {
+          pts.push({ x: px, y: py });
+        }
+      }
+
+      if (pts.length > 1) {
+        elements.push(new fabric.Polyline(pts, {
+          fill: 'transparent',
+          stroke: tColor,
+          strokeWidth: 2,
+          strokeLineJoin: 'round',
+          selectable: false,
+        }));
+      }
+
+      const legText = new fabric.Text(trace.name || tid, {
+        left: Math.round(legendOffset), top: Math.round(padTop - axisNameFontSize - 8),
+        fontSize: axisNameFontSize, originX: 'right', fill: tColor,
+        fontFamily: fontFamily, fontWeight: 'bold', selectable: false
+      });
+      legendOffset -= (trace.name.length * (axisNameFontSize * 0.65) + 28);
+      elements.push(legText);
+    }
+
+    const group = new fabric.Group(elements, {
+      left: x, top: y, width: w, height: h,
+    });
+
+    group._currentLimits = {
+      xmin, xmax, ymin, ymax, xSpan, ySpan,
+      padLeft, padTop, plotW, plotH, xUnit, yUnit
+    };
+
+    return group;
+  }
+
+  // ── ИНТЕРАКТИВНЫЕ КУРСОРЫ ДЛЯ ГРАФИКА ─────────────────────────────────────
+  function createPlotCursors(plotCfg, plotObj, pal) {
+    const plotId = plotCfg.widget_id;
+    removePlotCursors(plotId);
+
+    const cCfg = plotCfg.binding?.cursors || {};
+    const mode = cCfg.mode || 'OFF';
+    if (mode === 'OFF') return;
+
+    const lim = plotObj._currentLimits;
+    if (!lim) return;
+
+    const plotAbsLeft = plotObj.left + lim.padLeft;
+    const plotAbsTop = plotObj.top + lim.padTop;
+
+    state.plotCursors[plotId] = {};
+
+    if (mode === 'X' || mode === 'XY') {
+      const x1Val = cCfg.x1 !== undefined ? cCfg.x1 : lim.xmin + 0.25 * lim.xSpan;
+      const x2Val = cCfg.x2 !== undefined ? cCfg.x2 : lim.xmin + 0.75 * lim.xSpan;
+      cCfg.x1 = x1Val;
+      cCfg.x2 = x2Val;
+
+      const x1Px = Math.round(plotAbsLeft + ((x1Val - lim.xmin) / lim.xSpan) * lim.plotW);
+      const x2Px = Math.round(plotAbsLeft + ((x2Val - lim.xmin) / lim.xSpan) * lim.plotW);
+
+      state.plotCursors[plotId].x1 = createSingleXCursor(plotId, 'x1', x1Px, plotAbsTop, lim.plotH, '#00FFFF', 'X1');
+      state.plotCursors[plotId].x2 = createSingleXCursor(plotId, 'x2', x2Px, plotAbsTop, lim.plotH, '#00FFFF', 'X2');
+    }
+
+    if (mode === 'Y' || mode === 'XY') {
+      const y1Val = cCfg.y1 !== undefined ? cCfg.y1 : lim.ymin + 0.35 * lim.ySpan;
+      const y2Val = cCfg.y2 !== undefined ? cCfg.y2 : lim.ymin + 0.65 * lim.ySpan;
+      cCfg.y1 = y1Val;
+      cCfg.y2 = y2Val;
+
+      const y1Px = Math.round(plotAbsTop + lim.plotH - ((y1Val - lim.ymin) / lim.ySpan) * lim.plotH);
+      const y2Px = Math.round(plotAbsTop + lim.plotH - ((y2Val - lim.ymin) / lim.ySpan) * lim.plotH);
+
+      state.plotCursors[plotId].y1 = createSingleYCursor(plotId, 'y1', plotAbsLeft, y1Px, lim.plotW, '#FF00FF', 'Y1');
+      state.plotCursors[plotId].y2 = createSingleYCursor(plotId, 'y2', plotAbsLeft, y2Px, lim.plotW, '#FF00FF', 'Y2');
+    }
+
+    updateCursorReadouts(cCfg, plotCfg);
+    updateCursorInputFields(cCfg, plotCfg);
+  }
+
+  function createSingleXCursor(plotId, cursorId, left, top, height, color, label) {
+    const line = new fabric.Line([0, 0, 0, height], {
+      stroke: color, strokeWidth: 1.6, strokeDashArray: [4, 3], selectable: false
+    });
+
+    const flagBox = new fabric.Rect({
+      left: -14, top: -18, width: 28, height: 18,
+      fill: color, rx: 4, ry: 4, selectable: false
+    });
+
+    const flagTxt = new fabric.Text(label, {
+      left: 0, top: -17, fontSize: 12, originX: 'center',
+      fill: '#000000', fontFamily: 'Segoe UI, sans-serif', fontWeight: 'bold', selectable: false
+    });
+
+    const group = new fabric.Group([line, flagBox, flagTxt], {
+      left: left, top: top - 18,
+      originX: 'center', originY: 'top',
+      hasControls: false, hasBorders: false,
+      lockMovementY: true,
+      hoverCursor: 'ew-resize', moveCursor: 'ew-resize',
+    });
+
+    group.isPlotCursor = true;
+    group.cursorType = 'X';
+    group.cursorId = cursorId;
+    group.targetPlotId = plotId;
+
+    state.canvas.add(group);
+    return group;
+  }
+
+  function createSingleYCursor(plotId, cursorId, left, top, width, color, label) {
+    const line = new fabric.Line([0, 0, width, 0], {
+      stroke: color, strokeWidth: 1.6, strokeDashArray: [4, 3], selectable: false
+    });
+
+    const flagBox = new fabric.Rect({
+      left: -28, top: -9, width: 28, height: 18,
+      fill: color, rx: 4, ry: 4, selectable: false
+    });
+
+    const flagTxt = new fabric.Text(label, {
+      left: -14, top: -8, fontSize: 12, originX: 'center',
+      fill: '#000000', fontFamily: 'Segoe UI, sans-serif', fontWeight: 'bold', selectable: false
+    });
+
+    const group = new fabric.Group([line, flagBox, flagTxt], {
+      left: left - 28, top: top,
+      originX: 'left', originY: 'center',
+      hasControls: false, hasBorders: false,
+      lockMovementX: true,
+      hoverCursor: 'ns-resize', moveCursor: 'ns-resize',
+    });
+
+    group.isPlotCursor = true;
+    group.cursorType = 'Y';
+    group.cursorId = cursorId;
+    group.targetPlotId = plotId;
+
+    state.canvas.add(group);
+    return group;
+  }
+
+  function removePlotCursors(plotId) {
+    if (state.plotCursors[plotId]) {
+      Object.values(state.plotCursors[plotId]).forEach(obj => {
+        if (obj) state.canvas.remove(obj);
+      });
+      delete state.plotCursors[plotId];
+    }
+  }
+
+  function removeAllPlotCursors() {
+    Object.keys(state.plotCursors).forEach(pid => removePlotCursors(pid));
+  }
+
+  // 4. Плашка инфо курсоров (CURSOR_INFO)
+  function createCursorInfoWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const style = cfg.style || {};
+    const infoFontSize = style.font_size || 16;
+    const titleFontSize = style.title_font_size || 15;
+    const fontFamily = style.font_family || 'Consolas, monospace';
+
+    const bg = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h,
+      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6
+    });
+
+    const titleStr = cfg.title || 'КУРСОРНЫЕ ИЗМЕРЕНИЯ';
+    const title = new fabric.Text(titleStr, {
+      left: 14, top: 12, fontSize: titleFontSize, fill: pal.text_primary, fontWeight: 'bold', fontFamily: 'Segoe UI, sans-serif'
+    });
+
+    const plotId = cfg.binding?.plot_id;
+    const lines = [];
+
+    if (state.template?.widgets) {
+      const targetPlot = state.template.widgets.find(wItem => wItem.widget_id === plotId);
+      if (targetPlot?.binding?.cursors) {
+        const c = targetPlot.binding.cursors;
+        const mode = c.mode || 'OFF';
+        const tid = c.source || targetPlot.binding?.trace_ids?.[0];
+        const trace = tid ? state.snapshot?.traces?.[tid] : null;
+        const xUnit = trace?.x_unit || 'с';
+        const yUnit = trace?.y_unit || 'В';
+
+        if (mode === 'X' || mode === 'XY') {
+          if (c.x1 !== undefined) {
+            const y1 = trace ? getTraceYAtX(trace, c.x1) : null;
+            const y1Str = y1 !== null ? ` (Y: ${formatSi(y1, yUnit)})` : '';
+            lines.push({ text: `X1: ${formatSi(c.x1, xUnit)}${y1Str}`, color: '#00FFFF' });
+          }
+          if (c.x2 !== undefined) {
+            const y2 = trace ? getTraceYAtX(trace, c.x2) : null;
+            const y2Str = y2 !== null ? ` (Y: ${formatSi(y2, yUnit)})` : '';
+            lines.push({ text: `X2: ${formatSi(c.x2, xUnit)}${y2Str}`, color: '#00FFFF' });
+          }
+          if (c.x1 !== undefined && c.x2 !== undefined) {
+            const dx = Math.abs(c.x2 - c.x1);
+            lines.push({ text: `ΔX: ${formatSi(dx, xUnit)}`, color: '#38BDF8' });
+            if (xUnit === 'с' || xUnit === 's') {
+              lines.push({ text: `1/ΔX: ${dx > 0 ? formatFreq(1 / dx) : '-'}`, color: '#38BDF8' });
+            }
+          }
+        }
+
+        if (mode === 'Y' || mode === 'XY') {
+          if (c.y1 !== undefined) lines.push({ text: `Y1: ${formatSi(c.y1, yUnit)}`, color: '#FF00FF' });
+          if (c.y2 !== undefined) lines.push({ text: `Y2: ${formatSi(c.y2, yUnit)}`, color: '#FF00FF' });
+          if (c.y1 !== undefined && c.y2 !== undefined) {
+            const dy = Math.abs(c.y2 - c.y1);
+            lines.push({ text: `ΔY: ${formatSi(dy, yUnit)}`, color: '#F43F5E' });
+          }
+        } else if (mode === 'X' && trace && c.x1 !== undefined && c.x2 !== undefined) {
+          const y1 = getTraceYAtX(trace, c.x1);
+          const y2 = getTraceYAtX(trace, c.x2);
+          if (y1 !== null && y2 !== null) {
+            const dy = Math.abs(y2 - y1);
+            lines.push({ text: `ΔY: ${formatSi(dy, yUnit)}`, color: '#F43F5E' });
+          }
+        }
+      }
+    }
+
+    if (lines.length === 0) {
+      lines.push({ text: 'Курсоры не активны', color: pal.text_muted });
+    }
+
+    const elements = [bg, title];
+    const lineSpacing = Math.round(infoFontSize * 1.5);
+    let currTop = 14 + titleFontSize + 10;
+
+    for (const item of lines) {
+      elements.push(new fabric.Text(item.text, {
+        left: 16, top: currTop, fontSize: infoFontSize, fill: item.color,
+        fontFamily: fontFamily, fontWeight: 'bold'
+      }));
+      currTop += lineSpacing;
+    }
+
+    return new fabric.Group(elements, {
+      left: x, top: y, width: w, height: Math.max(h, currTop + 14)
+    });
+  }
+
+  function updateAllCursorInfoWidgets(plotId) {
+    const infos = (state.template?.widgets || []).filter(w => w.widget_type === 'cursor_info' && w.binding?.plot_id === plotId);
+    infos.forEach(infoCfg => {
+      refreshWidget(infoCfg.widget_id, false);
+    });
+  }
+
+  // ── СИНХРОНИЗАЦИЯ ОБЪЕКТОВ С ШАБЛОНОМ ─────────────────────────────────────
+  function syncObjectToTemplate(fabricObj) {
+    if (!fabricObj || !fabricObj.widgetId || !state.template) return;
+    const w = state.template.widgets.find(item => item.widget_id === fabricObj.widgetId);
+    if (!w) return;
+
+    w.rect = [
+      Math.round(fabricObj.left),
+      Math.round(fabricObj.top),
+      Math.round(fabricObj.width * (fabricObj.scaleX || 1)),
+      Math.round(fabricObj.height * (fabricObj.scaleY || 1)),
+    ];
+  }
+
+  function replacePlaceholders(text) {
+    if (!text || !state.snapshot) return text;
+    const vars = state.snapshot.variables || {};
+    return text.replace(/\{([a-zA-Z0-9_.]+)\}/g, (match, key) => {
+      return vars[key] !== undefined ? vars[key] : match;
+    });
+  }
+
+  // ── ИНСПЕКТОР СВОЙСТВ (SIDEBAR) ───────────────────────────────────────────
+  function onObjectSelected(e) {
+    const selected = e.selected ? e.selected[0] : null;
+    if (selected?.isPlotCursor) {
+      const plotObj = state.canvas.getObjects().find(o => o.widgetId === selected.targetPlotId);
+      if (plotObj) {
+        state.selectedObject = plotObj;
+        updateInspectorFromSelectedObject(plotObj);
+      }
+      return;
+    }
+    state.selectedObject = selected;
+    updateInspectorFromSelectedObject(selected);
+  }
+
+  function onSelectionCleared() {
+    state.selectedObject = null;
+    showCanvasPropsPanel();
+  }
+
+  function showCanvasPropsPanel() {
+    document.getElementById('canvasPropsPanel').classList.add('active');
+    document.getElementById('widgetPropsPanel').classList.remove('active');
+    document.getElementById('sidebarTitle').textContent = 'Свойства холста';
+  }
+
+  function updateInspectorFromSelectedObject(obj) {
+    if (!obj || !obj.widgetId) {
+      showCanvasPropsPanel();
+      return;
+    }
+
+    state.isUpdatingUI = true;
+    document.getElementById('canvasPropsPanel').classList.remove('active');
+    document.getElementById('widgetPropsPanel').classList.add('active');
+    document.getElementById('sidebarTitle').textContent = `Виджет: ${obj.widgetType.toUpperCase()}`;
+
+    const cfg = obj.widgetConfig || {};
+    document.getElementById('propWidgetId').value = obj.widgetId;
+    document.getElementById('propWidgetTitle').value = cfg.title || '';
+
+    document.getElementById('propWidgetX').value = Math.round(obj.left);
+    document.getElementById('propWidgetY').value = Math.round(obj.top);
+    document.getElementById('propWidgetW').value = Math.round(obj.width * (obj.scaleX || 1));
+    document.getElementById('propWidgetH').value = Math.round(obj.height * (obj.scaleY || 1));
+
+    document.querySelectorAll('.widget-subprops').forEach(p => p.style.display = 'none');
+
+    if (obj.widgetType === 'text') {
+      document.getElementById('textSpecificProps').style.display = 'block';
+      document.getElementById('propTextContent').value = cfg.style?.text || obj.text || '';
+      document.getElementById('propTextFontSize').value = cfg.style?.font_size || obj.fontSize || 18;
+      document.getElementById('propTextColor').value = cfg.style?.text_color || obj.fill || '#FFFFFF';
+      document.getElementById('propTextFontFamily').value = cfg.style?.font_family || obj.fontFamily || 'Segoe UI';
+
+      const isBold = (cfg.style?.font_weight === 'bold' || obj.fontWeight === 'bold');
+      const isItalic = (cfg.style?.font_style === 'italic' || obj.fontStyle === 'italic');
+      document.getElementById('btnTextBold').classList.toggle('active', !!isBold);
+      document.getElementById('btnTextItalic').classList.toggle('active', !!isItalic);
+
+      const align = cfg.style?.alignment || obj.textAlign || 'left';
+      document.querySelectorAll('#textFormattingGroup .btn-text-align').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-align') === align);
+      });
+    } else if (obj.widgetType === 'math') {
+      document.getElementById('mathSpecificProps').style.display = 'block';
+      document.getElementById('propMathFormula').value = cfg.style?.formula || '';
+      document.getElementById('propMathFontSize').value = cfg.style?.font_size || 24;
+      document.getElementById('propMathColor').value = cfg.style?.color || '#00E5FF';
+      updateMathPreview(cfg.style?.formula || '');
+    } else if (obj.widgetType === 'plot') {
+      document.getElementById('plotSpecificProps').style.display = 'block';
+      document.getElementById('propPlotAxisFontSize').value = cfg.style?.axis_font_size || 14;
+      document.getElementById('propPlotTitleFontSize').value = cfg.style?.title_font_size || 18;
+      document.getElementById('propPlotFontFamily').value = cfg.style?.font_family || 'Segoe UI';
+      document.getElementById('propPlotAxisBold').checked = cfg.style?.axis_bold !== false;
+      const titleAlign = cfg.style?.title_align || 'left';
+      document.querySelectorAll('#plotTitleAlignGroup .btn-seg').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-align') === titleAlign);
+      });
+      updatePlotTracesUI(cfg);
+      updatePlotCursorsUI(cfg);
+      updatePlotLimitsUI(obj, cfg);
+    } else if (obj.widgetType === 'cursor_info') {
+      document.getElementById('cursorInfoSpecificProps').style.display = 'block';
+      document.getElementById('propCursorInfoFontSize').value = cfg.style?.font_size || 16;
+      document.getElementById('propCursorInfoTitleFontSize').value = cfg.style?.title_font_size || 15;
+      document.getElementById('propCursorInfoFontFamily').value = cfg.style?.font_family || 'Consolas';
+      updateCursorInfoTargetSelect(cfg);
+    }
+
+    state.isUpdatingUI = false;
+  }
+
+  function updateMathPreview(formula) {
+    const box = document.getElementById('mathPreviewBox');
+    try {
+      box.innerHTML = katex.renderToString(formula || 'E = mc^2', { displayMode: true, throwOnError: false });
+    } catch (e) {
+      box.innerHTML = `<span style="color:red">${e.message}</span>`;
+    }
+  }
+
+  function updatePlotTracesUI(cfg) {
+    const listEl = document.getElementById('plotTracesCheckboxes');
+    listEl.innerHTML = '';
+    const currentTraceIds = cfg.binding?.trace_ids || [];
+
+    if (state.snapshot?.traces) {
+      for (const [tid, trace] of Object.entries(state.snapshot.traces)) {
+        const row = document.createElement('div');
+        row.className = 'trace-row-edit';
+        const isChecked = currentTraceIds.includes(tid);
+
+        row.innerHTML = `
+          <input type="checkbox" value="${tid}" ${isChecked ? 'checked' : ''} style="cursor:pointer;">
+          <span class="color-dot" style="background:${trace.color || '#00E5FF'};flex-shrink:0;"></span>
+          <input type="text" class="trace-name-input" value="${trace.name || tid}" title="Отредактируйте название кривой">
+        `;
+
+        row.querySelector('input[type="checkbox"]').addEventListener('change', (e) => {
+          if (e.target.checked) {
+            if (!currentTraceIds.includes(tid)) currentTraceIds.push(tid);
+          } else {
+            const idx = currentTraceIds.indexOf(tid);
+            if (idx >= 0) currentTraceIds.splice(idx, 1);
+          }
+          cfg.binding = cfg.binding || {};
+          cfg.binding.trace_ids = currentTraceIds;
+          refreshWidget(cfg.widget_id, true);
+          saveUndoState();
+        });
+
+        row.querySelector('.trace-name-input').addEventListener('input', (e) => {
+          trace.name = e.target.value;
+          refreshWidget(cfg.widget_id, true);
+        });
+
+        listEl.appendChild(row);
+      }
+    }
+  }
+
+  function updatePlotCursorsUI(cfg) {
+    const cCfg = cfg.binding?.cursors || {};
+    const mode = cCfg.mode || 'OFF';
+
+    document.querySelectorAll('#cursorModeGroup .btn-seg').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-mode') === mode);
+    });
+
+    const srcSel = document.getElementById('selectCursorSource');
+    srcSel.innerHTML = '';
+    if (state.snapshot?.traces) {
+      for (const tid of Object.keys(state.snapshot.traces)) {
+        const opt = document.createElement('option');
+        opt.value = tid;
+        opt.textContent = tid;
+        if (tid === cCfg.source) opt.selected = true;
+        srcSel.appendChild(opt);
+      }
+    }
+
+    updateCursorReadouts(cCfg, cfg);
+    updateCursorInputFields(cCfg, cfg);
+  }
+
+  function updateCursorReadouts(cCfg, plotCfg) {
+    const x1yEl = document.getElementById('readoutX1Y');
+    const x2yEl = document.getElementById('readoutX2Y');
+    const dxEl = document.getElementById('readoutDx');
+    const invDxEl = document.getElementById('readoutInvDx');
+    const dyEl = document.getElementById('readoutDy');
+
+    let boundTrace = null;
+    const tid = cCfg?.source || plotCfg?.binding?.trace_ids?.[0];
+    if (tid && state.snapshot?.traces?.[tid]) {
+      boundTrace = state.snapshot.traces[tid];
+    }
+
+    const xUnit = boundTrace?.x_unit || 'с';
+    const yUnit = boundTrace?.y_unit || 'В';
+
+    if (cCfg.x1 !== undefined && cCfg.x2 !== undefined) {
+      const dx = Math.abs(cCfg.x2 - cCfg.x1);
+      if (dxEl) dxEl.textContent = formatSi(dx, xUnit);
+      if (invDxEl) {
+        if (xUnit === 'с' || xUnit === 's') {
+          invDxEl.textContent = dx > 0 ? formatFreq(1 / dx) : '-';
+        } else {
+          invDxEl.textContent = '-';
+        }
+      }
+
+      if (boundTrace) {
+        const yAtX1 = getTraceYAtX(boundTrace, cCfg.x1);
+        const yAtX2 = getTraceYAtX(boundTrace, cCfg.x2);
+        if (x1yEl) x1yEl.textContent = `${formatSi(cCfg.x1, xUnit)} → ${yAtX1 !== null ? formatSi(yAtX1, yUnit) : '-'}`;
+        if (x2yEl) x2yEl.textContent = `${formatSi(cCfg.x2, xUnit)} → ${yAtX2 !== null ? formatSi(yAtX2, yUnit) : '-'}`;
+        if (cCfg.mode === 'X' && yAtX1 !== null && yAtX2 !== null && dyEl) {
+          dyEl.textContent = formatSi(Math.abs(yAtX2 - yAtX1), yUnit);
+        }
+      } else {
+        if (x1yEl) x1yEl.textContent = formatSi(cCfg.x1, xUnit);
+        if (x2yEl) x2yEl.textContent = formatSi(cCfg.x2, xUnit);
+      }
+    } else {
+      if (x1yEl) x1yEl.textContent = '-';
+      if (x2yEl) x2yEl.textContent = '-';
+      if (dxEl) dxEl.textContent = '-';
+      if (invDxEl) invDxEl.textContent = '-';
+    }
+
+    if (cCfg.mode !== 'X') {
+      if (cCfg.y1 !== undefined && cCfg.y2 !== undefined) {
+        const dy = Math.abs(cCfg.y2 - cCfg.y1);
+        if (dyEl) dyEl.textContent = formatSi(dy, yUnit);
+      } else if (dyEl) {
+        dyEl.textContent = '-';
+      }
+    }
+  }
+
+  function updateCursorInputFields(cCfg, plotCfg) {
+    const x1In = document.getElementById('cursorX1Input');
+    const x2In = document.getElementById('cursorX2Input');
+    const y1In = document.getElementById('cursorY1Input');
+    const y2In = document.getElementById('cursorY2Input');
+
+    let boundTrace = null;
+    const tid = cCfg?.source || plotCfg?.binding?.trace_ids?.[0];
+    if (tid && state.snapshot?.traces?.[tid]) {
+      boundTrace = state.snapshot.traces[tid];
+    }
+    const xUnit = boundTrace?.x_unit || 'с';
+    const yUnit = boundTrace?.y_unit || 'В';
+
+    if (x1In) x1In.value = cCfg.x1 !== undefined ? formatSi(cCfg.x1, xUnit) : '';
+    if (x2In) x2In.value = cCfg.x2 !== undefined ? formatSi(cCfg.x2, xUnit) : '';
+    if (y1In) y1In.value = cCfg.y1 !== undefined ? formatSi(cCfg.y1, yUnit) : '';
+    if (y2In) y2In.value = cCfg.y2 !== undefined ? formatSi(cCfg.y2, yUnit) : '';
+  }
+
+  function updatePlotLimitsUI(plotObj, cfg) {
+    const autoChk = document.getElementById('plotAutoLimits');
+    const manSec = document.getElementById('manualLimitsSection');
+    const xminIn = document.getElementById('plotXmin');
+    const xmaxIn = document.getElementById('plotXmax');
+    const yminIn = document.getElementById('plotYmin');
+    const ymaxIn = document.getElementById('plotYmax');
+
+    const isAuto = cfg.binding?.auto_x !== false && cfg.binding?.auto_y !== false;
+    autoChk.checked = isAuto;
+    manSec.classList.toggle('disabled', isAuto);
+
+    const lim = plotObj._currentLimits;
+    if (lim) {
+      xminIn.value = formatSi(lim.xmin, lim.xUnit);
+      xmaxIn.value = formatSi(lim.xmax, lim.xUnit);
+      yminIn.value = formatSi(lim.ymin, lim.yUnit);
+      ymaxIn.value = formatSi(lim.ymax, lim.yUnit);
+    }
+  }
+
+  function updateCursorInfoTargetSelect(cfg) {
+    const sel = document.getElementById('selectCursorTargetPlot');
+    sel.innerHTML = '';
+    const plots = (state.template?.widgets || []).filter(w => w.widget_type === 'plot');
+    for (const p of plots) {
+      const opt = document.createElement('option');
+      opt.value = p.widget_id;
+      opt.textContent = p.title || p.widget_id;
+      if (p.widget_id === cfg.binding?.plot_id) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.onchange = () => {
+      cfg.binding = cfg.binding || {};
+      cfg.binding.plot_id = sel.value;
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    };
+  }
+
+  function refreshWidget(widgetId, keepSelection = true) {
+    const existing = state.canvas.getObjects().find(o => o.widgetId === widgetId);
+    if (existing) {
+      state.canvas.remove(existing);
+    }
+    const cfg = state.template.widgets.find(w => w.widget_id === widgetId);
+    if (cfg) {
+      createFabricWidget(cfg);
+      if (keepSelection) {
+        const newObj = state.canvas.getObjects().find(o => o.widgetId === widgetId);
+        if (newObj) {
+          state.canvas.setActiveObject(newObj);
+          updateInspectorFromSelectedObject(newObj);
+        }
+      }
+      state.canvas.requestRenderAll();
+    }
+  }
+
+  // ── ИСТОРИЯ ДЕЙСТВИЙ (UNDO / REDO) ────────────────────────────────────────
+  function saveUndoState() {
+    if (!state.template) return;
+    const jsonStr = JSON.stringify(state.template);
+    if (state.undoStack.length > 0 && state.undoStack[state.undoStack.length - 1] === jsonStr) {
+      return;
+    }
+    state.undoStack.push(jsonStr);
+    if (state.undoStack.length > state.maxHistory) state.undoStack.shift();
+    state.redoStack = [];
+  }
+
+  function undo() {
+    if (state.undoStack.length <= 1) return;
+    const current = state.undoStack.pop();
+    state.redoStack.push(current);
+    const prev = state.undoStack[state.undoStack.length - 1];
+    state.template = JSON.parse(prev);
+    applyTemplateToCanvas(state.template);
+    fitCanvasToViewport();
+    showStatus('Действие отменено');
+  }
+
+  function redo() {
+    if (state.redoStack.length === 0) return;
+    const next = state.redoStack.pop();
+    state.undoStack.push(next);
+    state.template = JSON.parse(next);
+    applyTemplateToCanvas(state.template);
+    fitCanvasToViewport();
+    showStatus('Действие повторено');
+  }
+
+  // ── ДОБАВЛЕНИЕ И УДАЛЕНИЕ ВИДЖЕТОВ ─────────────────────────────────────────
+  function addWidget(type) {
+    if (!state.template) return;
+    const wId = `${type}_${Date.now().toString(36)}`;
+    let newWidget = null;
+
+    if (type === 'text') {
+      newWidget = {
+        widget_id: wId, widget_type: 'text',
+        rect: [100, 100, 400, 40], z_order: state.template.widgets.length + 1,
+        style: { text: 'Новая текстовая надпись', font_size: 18, text_color: '#F8FAFC' }
+      };
+    } else if (type === 'math') {
+      newWidget = {
+        widget_id: wId, widget_type: 'math',
+        title: 'ФОРМУЛА',
+        rect: [120, 120, 360, 120], z_order: state.template.widgets.length + 1,
+        style: { formula: '\\Delta U = U_{\\max} - U_{\\min}', font_size: 22, color: '#00E5FF' }
+      };
+    } else if (type === 'plot') {
+      const allTraces = state.snapshot?.traces ? Object.keys(state.snapshot.traces) : [];
+      newWidget = {
+        widget_id: wId, widget_type: 'plot',
+        title: 'ОСЦИЛЛОГРАММА СИГНАЛА',
+        rect: [80, 80, 840, 520], z_order: state.template.widgets.length + 1,
+        binding: {
+          trace_ids: allTraces.slice(0, 2),
+          auto_x: true, auto_y: true,
+          cursors: { mode: 'XY', source: allTraces[0] || 'ch1' }
+        }
+      };
+    } else if (type === 'cursor_info') {
+      const firstPlot = state.template.widgets.find(w => w.widget_type === 'plot');
+      newWidget = {
+        widget_id: wId, widget_type: 'cursor_info',
+        title: 'КУРСОРНЫЕ ИЗМЕРЕНИЯ',
+        rect: [140, 140, 360, 140], z_order: state.template.widgets.length + 1,
+        binding: { plot_id: firstPlot ? firstPlot.widget_id : '' }
+      };
+    }
+
+    if (newWidget) {
+      state.template.widgets.push(newWidget);
+      createFabricWidget(newWidget);
+      saveUndoState();
+
+      const fObj = state.canvas.getObjects().find(o => o.widgetId === wId);
+      if (fObj) {
+        state.canvas.setActiveObject(fObj);
+        state.canvas.requestRenderAll();
+      }
+      showStatus(`Добавлен виджет ${type}`);
+    }
+  }
+
+  function deleteSelectedWidget() {
+    const active = state.canvas.getActiveObject();
+    if (!active) return;
+
+    if (active.type === 'activeSelection') {
+      active.forEachObject(obj => {
+        if (obj.widgetId) {
+          if (obj.widgetType === 'plot') removePlotCursors(obj.widgetId);
+          state.template.widgets = state.template.widgets.filter(w => w.widget_id !== obj.widgetId);
+        }
+        state.canvas.remove(obj);
+      });
+      state.canvas.discardActiveGroup();
+    } else if (active.widgetId) {
+      if (active.widgetType === 'plot') removePlotCursors(active.widgetId);
+      state.template.widgets = state.template.widgets.filter(w => w.widget_id !== active.widgetId);
+      state.canvas.remove(active);
+    }
+
+    state.canvas.requestRenderAll();
+    showCanvasPropsPanel();
+    saveUndoState();
+    showStatus('Виджет удален');
+  }
+
+  function recalcZOrders() {
+    const objects = state.canvas.getObjects().filter(o => o.widgetId);
+    objects.forEach((obj, idx) => {
+      const w = state.template.widgets.find(item => item.widget_id === obj.widgetId);
+      if (w) w.z_order = idx + 1;
+    });
+  }
+
+  // ── ГОРЯЧИЕ КЛАВИШИ ────────────────────────────────────────────────────────
+  function setupKeyboardShortcuts() {
+    window.addEventListener('keydown', (e) => {
+      const targetTag = e.target.tagName.toLowerCase();
+      const isInput = targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select';
+
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        if (e.shiftKey) redo(); else undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+
+      if (isInput) return;
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        deleteSelectedWidget();
+        return;
+      }
+
+      const active = state.canvas.getActiveObject();
+      if (active && !active.isPlotCursor) {
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowLeft') { active.left -= step; e.preventDefault(); }
+        else if (e.key === 'ArrowRight') { active.left += step; e.preventDefault(); }
+        else if (e.key === 'ArrowUp') { active.top -= step; e.preventDefault(); }
+        else if (e.key === 'ArrowDown') { active.top += step; e.preventDefault(); }
+        else { return; }
+
+        active.setCoords();
+        state.canvas.requestRenderAll();
+        syncObjectToTemplate(active);
+        updateInspectorFromSelectedObject(active);
+      }
+    });
+  }
+
+  // ── НАСТРОЙКА ОБРАБОТЧИКОВ ИНТЕРФЕЙСА (UI EVENTS) ──────────────────────────
+  function setupEventListeners() {
+    // Зум-кнопки в футере
+    document.getElementById('btnZoomOut')?.addEventListener('click', () => setZoomLevel(state.zoomLevel - 0.1));
+    document.getElementById('btnZoomIn')?.addEventListener('click', () => setZoomLevel(state.zoomLevel + 0.1));
+    document.getElementById('canvasZoomLabel')?.addEventListener('click', () => setZoomLevel(1.0));
+    document.getElementById('btnZoomFit')?.addEventListener('click', fitCanvasToViewport);
+
+    // Выбор пресета
+    document.getElementById('selectPreset').addEventListener('change', async (e) => {
+      const pid = e.target.value;
+      if (window.pywebview?.api) {
+        const presets = await window.pywebview.api.get_presets();
+        const found = presets.find(p => p.preset_id === pid);
+        if (found) {
+          state.template = found.template;
+          applyTemplateToCanvas(state.template);
+          saveUndoState();
+          fitCanvasToViewport();
+        }
+      } else {
+        showStatus(`Выбран пресет ${pid}`);
+      }
+    });
+
+    // Выбор темы
+    document.getElementById('selectTheme').addEventListener('change', (e) => {
+      const theme = e.target.value;
+      state.currentTheme = theme;
+      if (state.template?.canvas) {
+        state.template.canvas.theme = theme;
+      }
+      applyTemplateToCanvas(state.template);
+      saveUndoState();
+    });
+
+    // Кнопки добавления виджетов
+    document.getElementById('btnAddPlot').addEventListener('click', () => addWidget('plot'));
+    document.getElementById('btnAddText').addEventListener('click', () => addWidget('text'));
+    document.getElementById('btnAddMath').addEventListener('click', () => addWidget('math'));
+    document.getElementById('btnAddCursorInfo').addEventListener('click', () => addWidget('cursor_info'));
+
+    // Undo / Redo / Delete
+    document.getElementById('btnUndo').addEventListener('click', undo);
+    document.getElementById('btnRedo').addEventListener('click', redo);
+    document.getElementById('btnDeleteWidget').addEventListener('click', deleteSelectedWidget);
+    document.getElementById('btnDeleteSelectedWidget').addEventListener('click', deleteSelectedWidget);
+
+    // Кнопки Z-индекса (На передний / На задний план)
+    document.getElementById('btnBringForward').addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (active && active.widgetId) {
+        active.bringToFront();
+        recalcZOrders();
+        state.canvas.requestRenderAll();
+        saveUndoState();
+        showStatus('Виджет перемещен на передний план');
+      }
+    });
+
+    document.getElementById('btnSendBackward').addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (active && active.widgetId) {
+        active.sendToBack();
+        recalcZOrders();
+        state.canvas.requestRenderAll();
+        saveUndoState();
+        showStatus('Виджет перемещен на задний план');
+      }
+    });
+
+    // Заголовок виджета (Title)
+    document.getElementById('propWidgetTitle').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (active?.widgetConfig) {
+        active.widgetConfig.title = e.target.value;
+        refreshWidget(active.widgetId, true);
+      }
+    });
+
+    // Геометрия выбранного виджета (X, Y, W, H)
+    const onWidgetGeometryInput = () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || !active.widgetConfig) return;
+      const xVal = parseFloat(document.getElementById('propWidgetX').value);
+      const yVal = parseFloat(document.getElementById('propWidgetY').value);
+      const wVal = parseFloat(document.getElementById('propWidgetW').value);
+      const hVal = parseFloat(document.getElementById('propWidgetH').value);
+
+      if (!isNaN(xVal)) active.set('left', xVal);
+      if (!isNaN(yVal)) active.set('top', yVal);
+      if (!isNaN(wVal) && wVal > 10) {
+        active.set('width', wVal);
+        active.set('scaleX', 1);
+      }
+      if (!isNaN(hVal) && hVal > 10) {
+        active.set('height', hVal);
+        active.set('scaleY', 1);
+      }
+      active.setCoords();
+      syncObjectToTemplate(active);
+
+      if (active.widgetType === 'plot') {
+        refreshWidget(active.widgetId, true);
+      } else {
+        state.canvas.requestRenderAll();
+      }
+      saveUndoState();
+    };
+
+    ['propWidgetX', 'propWidgetY', 'propWidgetW', 'propWidgetH'].forEach(id => {
+      document.getElementById(id).addEventListener('change', onWidgetGeometryInput);
+    });
+
+    // Положение заголовка графика (Left, Center, Right)
+    document.querySelectorAll('#plotTitleAlignGroup .btn-seg').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const align = btn.getAttribute('data-align');
+        const active = state.canvas.getActiveObject();
+        if (!active || active.widgetType !== 'plot') return;
+        active.widgetConfig.style = active.widgetConfig.style || {};
+        active.widgetConfig.style.title_align = align;
+        document.querySelectorAll('#plotTitleAlignGroup .btn-seg').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        refreshWidget(active.widgetId, true);
+        saveUndoState();
+      });
+    });
+
+    // Режим курсоров (OFF, X, Y, XY)
+    document.querySelectorAll('#cursorModeGroup .btn-seg').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-mode');
+        const active = state.canvas.getActiveObject();
+        if (!active || active.widgetType !== 'plot') return;
+        const cfg = active.widgetConfig;
+        cfg.binding = cfg.binding || {};
+        cfg.binding.cursors = cfg.binding.cursors || {};
+        cfg.binding.cursors.mode = mode;
+        refreshWidget(cfg.widget_id, true);
+        saveUndoState();
+      });
+    });
+
+    // Центрировать курсоры
+    document.getElementById('btnCenterCursors').addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      const cfg = active.widgetConfig;
+      const lim = active._currentLimits;
+      if (!lim) return;
+
+      cfg.binding = cfg.binding || {};
+      cfg.binding.cursors = cfg.binding.cursors || {};
+      cfg.binding.cursors.x1 = lim.xmin + 0.3 * lim.xSpan;
+      cfg.binding.cursors.x2 = lim.xmin + 0.7 * lim.xSpan;
+      cfg.binding.cursors.y1 = lim.ymin + 0.35 * lim.ySpan;
+      cfg.binding.cursors.y2 = lim.ymin + 0.65 * lim.ySpan;
+
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+      showStatus('Курсоры центрированы');
+    });
+
+    // Ручной ввод координат курсоров с поддержкой инженерного парсера!
+    const onCursorCoordInput = () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.cursors = cfg.binding.cursors || {};
+      const cursors = cfg.binding.cursors;
+
+      const x1 = parseEngineeringNumber(document.getElementById('cursorX1Input').value);
+      const x2 = parseEngineeringNumber(document.getElementById('cursorX2Input').value);
+      const y1 = parseEngineeringNumber(document.getElementById('cursorY1Input').value);
+      const y2 = parseEngineeringNumber(document.getElementById('cursorY2Input').value);
+
+      if (x1 !== null) cursors.x1 = x1;
+      if (x2 !== null) cursors.x2 = x2;
+      if (y1 !== null) cursors.y1 = y1;
+      if (y2 !== null) cursors.y2 = y2;
+
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    };
+
+    ['cursorX1Input', 'cursorX2Input', 'cursorY1Input', 'cursorY2Input'].forEach(id => {
+      document.getElementById(id).addEventListener('change', onCursorCoordInput);
+    });
+
+    // Настройка пределов осей с поддержкой инженерного парсера!
+    const autoChk = document.getElementById('plotAutoLimits');
+    autoChk.addEventListener('change', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+
+      if (e.target.checked) {
+        cfg.binding.auto_x = true;
+        cfg.binding.auto_y = true;
+        delete cfg.binding.xmin;
+        delete cfg.binding.xmax;
+        delete cfg.binding.ymin;
+        delete cfg.binding.ymax;
+      } else {
+        cfg.binding.auto_x = false;
+        cfg.binding.auto_y = false;
+        const xmin = parseEngineeringNumber(document.getElementById('plotXmin').value);
+        const xmax = parseEngineeringNumber(document.getElementById('plotXmax').value);
+        const ymin = parseEngineeringNumber(document.getElementById('plotYmin').value);
+        const ymax = parseEngineeringNumber(document.getElementById('plotYmax').value);
+        if (xmin !== null) cfg.binding.xmin = xmin;
+        if (xmax !== null) cfg.binding.xmax = xmax;
+        if (ymin !== null) cfg.binding.ymin = ymin;
+        if (ymax !== null) cfg.binding.ymax = ymax;
+      }
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    });
+
+    const onLimitInput = () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.auto_x = false;
+      cfg.binding.auto_y = false;
+      autoChk.checked = false;
+      document.getElementById('manualLimitsSection').classList.remove('disabled');
+
+      const xmin = parseEngineeringNumber(document.getElementById('plotXmin').value);
+      const xmax = parseEngineeringNumber(document.getElementById('plotXmax').value);
+      const ymin = parseEngineeringNumber(document.getElementById('plotYmin').value);
+      const ymax = parseEngineeringNumber(document.getElementById('plotYmax').value);
+
+      if (xmin !== null) cfg.binding.xmin = xmin;
+      if (xmax !== null) cfg.binding.xmax = xmax;
+      if (ymin !== null) cfg.binding.ymin = ymin;
+      if (ymax !== null) cfg.binding.ymax = ymax;
+
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    };
+
+    ['plotXmin', 'plotXmax', 'plotYmin', 'plotYmax'].forEach(id => {
+      document.getElementById(id).addEventListener('change', onLimitInput);
+    });
+
+    // Ввод формулы KaTeX
+    document.getElementById('propMathFormula').addEventListener('input', (e) => {
+      const formula = e.target.value;
+      updateMathPreview(formula);
+      const active = state.canvas.getActiveObject();
+      if (active && active.widgetType === 'math') {
+        active.widgetConfig.style = active.widgetConfig.style || {};
+        active.widgetConfig.style.formula = formula;
+        refreshWidget(active.widgetId, true);
+      }
+    });
+
+    // Настройки формулы: размер шрифта и цвет
+    document.getElementById('propMathFontSize').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'math') return;
+      const sz = parseInt(e.target.value) || 24;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_size = sz;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propMathColor').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'math') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.color = e.target.value;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    // Настройки обычного текста: ввод, размер, цвет, шрифт, стили
+    document.getElementById('propTextContent').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'text') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.text = e.target.value;
+      active.text = replacePlaceholders(e.target.value);
+      state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    document.getElementById('propTextFontSize').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'text') return;
+      const sz = parseInt(e.target.value) || 18;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_size = sz;
+      active.set('fontSize', sz);
+      state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    document.getElementById('propTextColor').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'text') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.text_color = e.target.value;
+      active.set('fill', e.target.value);
+      state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    document.getElementById('propTextFontFamily').addEventListener('change', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'text') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_family = e.target.value;
+      active.set('fontFamily', e.target.value);
+      state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    document.getElementById('btnTextBold').addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'text') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      const cur = active.widgetConfig.style.font_weight === 'bold';
+      const newVal = cur ? 'normal' : 'bold';
+      active.widgetConfig.style.font_weight = newVal;
+      active.set('fontWeight', newVal);
+      document.getElementById('btnTextBold').classList.toggle('active', newVal === 'bold');
+      state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    document.getElementById('btnTextItalic').addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'text') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      const cur = active.widgetConfig.style.font_style === 'italic';
+      const newVal = cur ? 'normal' : 'italic';
+      active.widgetConfig.style.font_style = newVal;
+      active.set('fontStyle', newVal);
+      document.getElementById('btnTextItalic').classList.toggle('active', newVal === 'italic');
+      state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    document.querySelectorAll('#textFormattingGroup .btn-text-align').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const align = btn.getAttribute('data-align');
+        const active = state.canvas.getActiveObject();
+        if (!active || active.widgetType !== 'text') return;
+        active.widgetConfig.style = active.widgetConfig.style || {};
+        active.widgetConfig.style.alignment = align;
+        active.set('textAlign', align);
+        document.querySelectorAll('#textFormattingGroup .btn-text-align').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.canvas.requestRenderAll();
+        saveUndoState();
+      });
+    });
+
+    // Настройки шрифтов графика (деления, заголовок, семейство, жирность)
+    document.getElementById('propPlotAxisFontSize').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      const sz = parseInt(e.target.value) || 14;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.axis_font_size = sz;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propPlotTitleFontSize').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      const sz = parseInt(e.target.value) || 18;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.title_font_size = sz;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propPlotFontFamily').addEventListener('change', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_family = e.target.value;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propPlotAxisBold').addEventListener('change', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.axis_bold = e.target.checked;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    // Настройки CURSOR_INFO (шрифт дельт, заголовок, семейство)
+    document.getElementById('propCursorInfoFontSize').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'cursor_info') return;
+      const sz = parseInt(e.target.value) || 16;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_size = sz;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propCursorInfoTitleFontSize').addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'cursor_info') return;
+      const sz = parseInt(e.target.value) || 15;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.title_font_size = sz;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propCursorInfoFontFamily').addEventListener('change', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'cursor_info') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_family = e.target.value;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    // Вставка плейсхолдера
+    document.getElementById('selectPlaceholder').addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (!val) return;
+      const txtArea = document.getElementById('propTextContent');
+      txtArea.value += ` ${val}`;
+      txtArea.dispatchEvent(new Event('input'));
+      e.target.value = '';
+    });
+
+    // Экспорт и сохранение
+    document.getElementById('btnExportPng').addEventListener('click', () => exportFile('png'));
+    document.getElementById('btnExportPdf').addEventListener('click', () => exportFile('pdf'));
+    document.getElementById('btnCopyClipboard').addEventListener('click', copyClipboard);
+
+    document.getElementById('btnSaveTemplate').addEventListener('click', saveTemplateFile);
+    document.getElementById('btnLoadTemplate').addEventListener('click', loadTemplateFile);
+  }
+
+  // ── ЭКСПОРТ И БУФЕР ОБМЕНА ────────────────────────────────────────────────
+  async function exportFile(fmt) {
+    showStatus(`Экспорт в ${fmt.toUpperCase()}...`);
+    if (window.pywebview?.api) {
+      try {
+        const res = await window.pywebview.api.export_file(fmt, state.template);
+        if (res.success) {
+          showStatus(`Файл сохранен: ${res.path}`);
+        } else if (res.canceled) {
+          showStatus('Экспорт отменен');
+        } else {
+          showStatus(`Ошибка: ${res.error}`);
+        }
+      } catch (e) {
+        showStatus(`Ошибка экспорта: ${e.message}`);
+      }
+    } else {
+      const dataUrl = state.canvas.toDataURL({ format: fmt === 'pdf' ? 'png' : fmt });
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `report.${fmt === 'pdf' ? 'png' : fmt}`;
+      a.click();
+      showStatus('Экспорт выполнен через браузер');
+    }
+  }
+
+  async function copyClipboard() {
+    showStatus('Копирование в буфер обмена...');
+    if (window.pywebview?.api) {
+      try {
+        const res = await window.pywebview.api.copy_to_clipboard(state.template);
+        if (res.success) {
+          showStatus('Скопировано в буфер обмена Windows!');
+        } else {
+          showStatus(`Ошибка: ${res.error || res.message}`);
+        }
+      } catch (e) {
+        showStatus(`Ошибка: ${e.message}`);
+      }
+    } else {
+      showStatus('Копирование доступно в приложении Export Studio');
+    }
+  }
+
+  async function saveTemplateFile() {
+    if (window.pywebview?.api) {
+      const res = await window.pywebview.api.save_template_file(state.template);
+      if (res.success) showStatus(`Шаблон сохранен: ${res.path}`);
+    } else {
+      const blob = new Blob([JSON.stringify(state.template, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'template.json';
+      a.click();
+    }
+  }
+
+  async function loadTemplateFile() {
+    if (window.pywebview?.api) {
+      const res = await window.pywebview.api.load_template_file();
+      if (res.success && res.template) {
+        state.template = res.template;
+        applyTemplateToCanvas(state.template);
+        saveUndoState();
+        fitCanvasToViewport();
+        showStatus('Шаблон успешно загружен');
+      }
+    }
+  }
+
+  function updateCanvasDimensions(w, h) {
+    const origLbl = document.getElementById('canvasSizeLabel');
+    if (origLbl) origLbl.textContent = `${w} × ${h} px`;
+    const wIn = document.getElementById('canvasWidthInput');
+    const hIn = document.getElementById('canvasHeightInput');
+    if (wIn) wIn.value = w;
+    if (hIn) hIn.value = h;
+  }
+
+  function updateThemeSelectorUI() {
+    const sel = document.getElementById('selectTheme');
+    if (sel) sel.value = state.currentTheme;
+    document.body.className = `theme-${state.currentTheme}`;
+  }
+
+  function updateSnapshotInfoUI() {
+    if (!state.snapshot) return;
+    document.getElementById('snapDevice').textContent = `${state.snapshot.device?.vendor || ''} ${state.snapshot.device?.model || ''}`;
+    document.getElementById('snapTitle').textContent = state.snapshot.session?.title || '-';
+    document.getElementById('snapTracesCount').textContent = Object.keys(state.snapshot.traces || {}).length;
+    document.getElementById('snapMetricsCount').textContent = Object.keys(state.snapshot.metrics || {}).length;
+  }
+
+  function showStatus(msg) {
+    const el = document.getElementById('statusMessage');
+    if (el) el.textContent = msg;
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initApp);
+  } else {
+    initApp();
+  }
+})();

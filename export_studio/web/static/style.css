@@ -1,0 +1,666 @@
+/* ═════════════════════════════════════════════════════════════════════════
+   Export Studio — Modern Web Styling for pywebview + Fabric.js
+   ═════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --bg-app: #0B0F19;
+  --bg-panel: #111827;
+  --bg-card: #1F2937;
+  --bg-input: #0F172A;
+  --border-color: #374151;
+  --border-focus: #00E5FF;
+  
+  --text-main: #F9FAFB;
+  --text-muted: #9CA3AF;
+  --text-dim: #6B7280;
+
+  --accent-cyan: #00E5FF;
+  --accent-cyan-hover: #00B4D8;
+  --accent-blue: #2563EB;
+  --accent-blue-hover: #1D4ED8;
+  --accent-indigo: #4F46E5;
+  --accent-teal: #0D9488;
+  --accent-teal-hover: #0F766E;
+  --accent-danger: #EF4444;
+  --accent-danger-hover: #DC2626;
+
+  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  font-family: var(--font-family);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* ── КОНТЕЙНЕР ПРИЛОЖЕНИЯ ──────────────────────────────────────────────── */
+.app-container {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── ВЕРХНЯЯ ПАНЕЛЬ (TOOLBAR) ───────────────────────────────────────────── */
+.app-header {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  background-color: var(--bg-panel);
+  border-bottom: 1px solid var(--border-color);
+  padding: 0 14px;
+  gap: 10px;
+  z-index: 100;
+  flex-shrink: 0;
+}
+
+.logo-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 4px;
+}
+
+.logo-badge {
+  background: linear-gradient(135deg, #00E5FF, #4F46E5);
+  color: #000;
+  font-weight: 800;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.5px;
+}
+
+.logo-title {
+  display: flex;
+  flex-direction: column;
+}
+
+.logo-text {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: 0.3px;
+}
+
+.logo-sub {
+  font-size: 9px;
+  color: var(--accent-cyan);
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 24px;
+  background-color: var(--border-color);
+  margin: 0 4px;
+}
+
+.toolbar-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.action-section {
+  margin-left: auto;
+}
+
+.control-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.control-group label {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ── ЭЛЕМЕНТЫ УПРАВЛЕНИЯ (КНОПКИ, ИНПУТЫ, СЕЛЕКТЫ) ─────────────────────── */
+.app-select, input[type="text"], input[type="number"], textarea {
+  background-color: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  user-select: text;
+}
+
+.app-select:focus, input:focus, textarea:focus {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease-in-out;
+  white-space: nowrap;
+  outline: none;
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn-secondary {
+  background-color: #1F2937;
+  color: #E5E7EB;
+  border-color: #374151;
+}
+.btn-secondary:hover {
+  background-color: #374151;
+  color: #fff;
+}
+
+.btn-primary {
+  background-color: var(--accent-indigo);
+  color: #fff;
+}
+.btn-primary:hover {
+  background-color: #4338CA;
+}
+
+.btn-accent {
+  background-color: var(--accent-blue);
+  color: #fff;
+}
+.btn-accent:hover {
+  background-color: var(--accent-blue-hover);
+}
+
+.btn-teal {
+  background-color: var(--accent-teal);
+  color: #fff;
+}
+.btn-teal:hover {
+  background-color: var(--accent-teal-hover);
+}
+
+.btn-outline {
+  background-color: transparent;
+  border-color: var(--border-color);
+  color: var(--text-main);
+}
+.btn-outline:hover {
+  background-color: #1F2937;
+  border-color: #4B5563;
+}
+
+.btn-danger {
+  background-color: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #F87171;
+}
+.btn-danger:hover {
+  background-color: var(--accent-danger);
+  color: #fff;
+}
+
+.btn-icon {
+  width: 32px;
+  padding: 0;
+  background-color: #1F2937;
+  border-color: #374151;
+  color: #E5E7EB;
+  font-size: 14px;
+}
+.btn-icon:hover {
+  background-color: #374151;
+  color: #fff;
+}
+
+.btn-small {
+  height: 26px;
+  font-size: 11px;
+  padding: 0 8px;
+  background-color: #1F2937;
+  border: 1px solid #374151;
+  color: #D1D5DB;
+}
+.btn-small:hover {
+  background-color: #374151;
+  color: #fff;
+}
+
+.btn-full {
+  width: 100%;
+}
+
+/* ── ГЛАВНАЯ ОБЛАСТЬ (CANVAS + SIDEBAR) ─────────────────────────────────── */
+.app-main {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+}
+
+/* ── ЗОНА ХОЛСТА (CANVAS VIEWPORT) ─────────────────────────────────────── */
+.canvas-viewport {
+  flex: 1;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  background-color: #060911;
+  background-image: 
+    radial-gradient(#1E293B 1px, transparent 1px);
+  background-size: 24px 24px;
+  position: relative;
+}
+
+.canvas-wrapper {
+  position: relative;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: #121212;
+}
+
+.canvas-wrapper canvas,
+#fabricCanvas,
+.lower-canvas,
+.upper-canvas {
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-secondary);
+  user-select: none;
+}
+.checkbox-label input[type="checkbox"] {
+  cursor: pointer;
+  width: 15px;
+  height: 15px;
+}
+
+/* ── БОКОВАЯ ПАНЕЛЬ СВОЙСТВ (SIDEBAR) ──────────────────────────────────── */
+.app-sidebar {
+  width: 340px;
+  background-color: var(--bg-panel);
+  border-left: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.sidebar-header {
+  height: 44px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border-color);
+  background-color: rgba(17, 24, 39, 0.95);
+}
+
+.sidebar-header h3 {
+  font-size: 13px;
+  font-weight: 700;
+  color: #F3F4F6;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.sidebar-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+
+.props-panel {
+  display: none;
+}
+.props-panel.active {
+  display: block;
+}
+
+.panel-section {
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(55, 65, 81, 0.5);
+}
+
+.panel-section:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+
+.panel-section h4 {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--accent-cyan);
+  margin-bottom: 10px;
+}
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.form-row label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.btn-row {
+  flex-direction: row;
+  gap: 8px;
+}
+
+.btn-row .btn {
+  flex: 1;
+}
+
+.input-readonly {
+  background-color: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* ── ИНФО-БОКСЫ И ЧЕКБОКСЫ ─────────────────────────────────────────────── */
+.info-box {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.shortcuts-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.shortcuts-list kbd {
+  background-color: #374151;
+  color: #fff;
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  border: 1px solid #4B5563;
+}
+
+.checkbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 8px;
+}
+
+.checkbox-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.trace-row-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.trace-name-input {
+  flex: 1;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.trace-name-input:focus {
+  border-color: var(--accent-cyan);
+}
+
+.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.checkbox-item input {
+  cursor: pointer;
+}
+
+.color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+/* Сегментированные кнопки */
+.btn-group-segmented {
+  display: flex;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.btn-seg {
+  flex: 1;
+  background-color: var(--bg-input);
+  color: var(--text-muted);
+  border: none;
+  border-right: 1px solid var(--border-color);
+  padding: 6px 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-seg:last-child {
+  border-right: none;
+}
+
+.btn-seg:hover {
+  background-color: #1F2937;
+  color: #fff;
+}
+
+.btn-seg.active {
+  background-color: var(--accent-indigo);
+  color: #fff;
+}
+
+/* Инфо-блок курсоров */
+.cursor-readouts-box {
+  background-color: #0F172A;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  margin-bottom: 10px;
+}
+
+.readout-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.readout-label {
+  color: var(--accent-cyan);
+  font-weight: 600;
+}
+
+.readout-val {
+  color: #fff;
+  font-weight: 700;
+}
+
+/* Блок превью KaTeX */
+.math-preview-box {
+  min-height: 54px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+/* ── СТРОКА СОСТОЯНИЯ (FOOTER) ─────────────────────────────────────────── */
+.app-footer {
+  height: 26px;
+  background-color: var(--bg-panel);
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-indicator {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.status-indicator.online {
+  background-color: #10B981;
+  box-shadow: 0 0 6px #10B981;
+}
+
+.footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+}
+
+.footer-zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-zoom {
+  background-color: #1F2937;
+  color: var(--text-main);
+  border: 1px solid #374151;
+  border-radius: 3px;
+  width: 20px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.15s;
+}
+
+.btn-zoom:hover {
+  background-color: #374151;
+  color: #fff;
+  border-color: var(--accent-cyan);
+}
+
+.btn-zoom-fit {
+  width: auto;
+  padding: 0 6px;
+  font-size: 10px;
+  font-family: var(--font-family);
+}
+
+.zoom-text {
+  font-size: 11px;
+  min-width: 42px;
+  text-align: center;
+  cursor: pointer;
+  color: var(--accent-cyan);
+  font-weight: 600;
+}
+
+.zoom-text:hover {
+  text-decoration: underline;
+}
+
+.footer-sep {
+  color: var(--border-color);
+}
+
