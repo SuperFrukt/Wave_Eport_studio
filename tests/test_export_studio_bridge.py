@@ -158,6 +158,29 @@ class TestExportStudioBridge(unittest.TestCase):
         reloaded_plot = next(w for w in reloaded["widgets"] if w["widget_type"] == "plot")
         self.assertEqual(reloaded_plot["style"]["title_align"], "center")
 
+    def test_cursor_binding_channel_persistence(self):
+        """Проверка сохранения и чтения канала привязки и режима курсоров."""
+        tmpl = self.api.get_template()
+        plot_w = next(w for w in tmpl["widgets"] if w["widget_type"] == "plot")
+        plot_w["binding"]["cursors"] = {
+            "mode": "XY",
+            "source": "ch2",
+            "x1": 0.001,
+            "x2": 0.002,
+            "y1": -1.5,
+            "y2": 1.5,
+        }
+        res = self.api.save_template(tmpl)
+        self.assertTrue(res["success"])
+
+        reloaded = self.api.get_template()
+        reloaded_plot = next(w for w in reloaded["widgets"] if w["widget_type"] == "plot")
+        cursors = reloaded_plot["binding"]["cursors"]
+        self.assertEqual(cursors["mode"], "XY")
+        self.assertEqual(cursors["source"], "ch2")
+        self.assertEqual(cursors["x1"], 0.001)
+        self.assertEqual(cursors["y2"], 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

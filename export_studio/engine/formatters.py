@@ -44,7 +44,7 @@ def format_voltage_si(val: Union[float, int], unit: str = "В") -> str:
     if unit in ("дБ", "дБВ", "дБм", "dB", "dBV", "dBm", "%", "град", "deg"):
         return f"{val:.2f} {unit}"
     abs_v = abs(val)
-    if abs_v == 0.0:
+    if abs_v == 0.0 or abs_v < 1e-6:
         return f"0 {unit}"
     if abs_v < 1e-3:
         return f"{val * 1e6:.2f} мк{unit}"

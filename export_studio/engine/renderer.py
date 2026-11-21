@@ -513,18 +513,29 @@ class StudioRenderer:
         if target_plot:
             c_cfg = target_plot.binding.get("cursors", {})
             c_mode = c_cfg.get("mode", "OFF")
-            c_source = c_cfg.get("source", "CH1")
+            c_source = c_cfg.get("source") or (target_plot.binding.get("trace_ids", [None])[0])
             plot_title = target_plot.title or target_plot.widget_id
-            header_sub = f"График: {plot_title[:24]} ({c_source})"
+
+            # Поиск привязанной кривой с учетом регистра и имени
+            bound_trace = None
+            if c_source and snapshot.traces:
+                for tid, tr in snapshot.traces.items():
+                    if tid.lower() == str(c_source).lower() or (tr.name and tr.name.lower() == str(c_source).lower()):
+                        bound_trace = tr
+                        break
+            if bound_trace is None:
+                traces = [snapshot.traces[tid] for tid in target_plot.binding.get("trace_ids", []) if tid in snapshot.traces]
+                if traces:
+                    bound_trace = traces[0]
+
+            source_name = bound_trace.name if bound_trace else (c_source or "CH1")
+            header_sub = f"График: {plot_title[:20]} [{source_name}]"
             draw.text((x + pad, curr_y), header_sub, fill=palette.text_secondary, font=font_header)
             curr_y += 20
 
             if c_mode != "OFF":
                 # Определяем тип шкалы (время или частота)
-                is_freq = False
-                traces = [snapshot.traces[tid] for tid in target_plot.binding.get("trace_ids", []) if tid in snapshot.traces]
-                if traces and traces[0].trace_type == TraceType.FREQUENCY_DOMAIN:
-                    is_freq = True
+                is_freq = (bound_trace.trace_type == TraceType.FREQUENCY_DOMAIN) if bound_trace else False
 
                 has_x = c_mode in ("X", "XY") and binding.get("show_x", True)
                 has_y = c_mode in ("Y", "XY") and binding.get("show_y", True)
@@ -540,9 +551,9 @@ class StudioRenderer:
                     fmt_dx = format_freq_si(dx) if is_freq else format_time_si(dx)
                     fmt_inv = format_time_si(inv_dx) if is_freq else format_freq_si(inv_dx)
 
-                    y1_at_x1 = np.interp(x1, traces[0].x_data, traces[0].y_data) if traces and len(traces[0].x_data) > 0 else None
-                    y2_at_x2 = np.interp(x2, traces[0].x_data, traces[0].y_data) if traces and len(traces[0].x_data) > 0 else None
-                    y_unit = traces[0].y_unit if traces and traces[0].y_unit else "В"
+                    y1_at_x1 = np.interp(x1, bound_trace.x_data, bound_trace.y_data) if bound_trace and len(bound_trace.x_data) > 0 else None
+                    y2_at_x2 = np.interp(x2, bound_trace.x_data, bound_trace.y_data) if bound_trace and len(bound_trace.x_data) > 0 else None
+                    y_unit = bound_trace.y_unit if bound_trace and bound_trace.y_unit else "В"
                     val_x1_str = f"{fmt_x1} (Y: {format_voltage_si(float(y1_at_x1), y_unit)})" if y1_at_x1 is not None else fmt_x1
                     val_x2_str = f"{fmt_x2} (Y: {format_voltage_si(float(y2_at_x2), y_unit)})" if y2_at_x2 is not None else fmt_x2
 
@@ -552,11 +563,15 @@ class StudioRenderer:
                     if not is_freq:
                         lines_to_draw.append(("1/ΔX:", fmt_inv, accent_color))
 
+                    if c_mode == "X" and y1_at_x1 is not None and y2_at_x2 is not None:
+                        dy_at_x = abs(float(y2_at_x2) - float(y1_at_x1))
+                        lines_to_draw.append(("ΔY:", format_voltage_si(dy_at_x, y_unit), accent_color))
+
                 if has_y:
                     y1 = float(c_cfg.get("y1", 0.0))
                     y2 = float(c_cfg.get("y2", 0.0))
                     dy = abs(y2 - y1)
-                    unit = traces[0].y_unit if traces else "В"
+                    unit = bound_trace.y_unit if bound_trace and bound_trace.y_unit else "В"
 
                     fmt_y1 = format_voltage_si(y1, unit)
                     fmt_y2 = format_voltage_si(y2, unit)

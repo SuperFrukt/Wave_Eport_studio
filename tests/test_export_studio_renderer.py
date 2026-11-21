@@ -168,6 +168,30 @@ class TestStudioRenderer(unittest.TestCase):
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
+    def test_voltage_formatter_threshold(self):
+        """Проверка: численно малые остатки floating point форматируются как 0 В, а не нановольты."""
+        from export_studio.engine.formatters import format_voltage_si
+        self.assertEqual(format_voltage_si(0.0), "0 В")
+        self.assertEqual(format_voltage_si(-7.2e-8), "0 В")
+        self.assertEqual(format_voltage_si(1.3e-7), "0 В")
+        self.assertEqual(format_voltage_si(0.05), "50.00 мВ")
+        self.assertEqual(format_voltage_si(2.5), "2.500 В")
+
+    def test_cursor_info_channel_binding(self):
+        """Проверка привязки курсоров к CH2 и рендеринга виджета CURSOR_INFO."""
+        preset = create_standard_scope_preset()
+        plot_w = next(w for w in preset.widgets if w.widget_type == WidgetType.PLOT)
+        plot_w.binding["cursors"] = {
+            "mode": "XY",
+            "source": "ch2",
+            "x1": 0.0005,
+            "x2": 0.0015,
+            "y1": -1.0,
+            "y2": 1.0,
+        }
+        img = self.renderer.render(self.snapshot, preset)
+        self.assertIsInstance(img, Image.Image)
+
 
 if __name__ == "__main__":
     unittest.main()

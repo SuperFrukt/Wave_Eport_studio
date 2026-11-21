@@ -87,15 +87,43 @@
   function formatSi(value, unit = '', decimals = 2) {
     if (value === null || value === undefined || isNaN(value)) return '-';
     const abs = Math.abs(value);
-    if (abs === 0) return `0 ${unit}`.trim();
+    if (abs === 0 || abs < 1e-12) return `0 ${unit}`.trim();
+    // Отсечка машинного нуля (например, float32 остаток тригонометрии при нулевых переходах синуса)
+    if ((unit === 'В' || unit === 'V') && abs < 1e-5) return `0 ${unit}`.trim();
+
     if (abs >= 1e9) return `${(value / 1e9).toFixed(decimals)} Г${unit}`.trim();
     if (abs >= 1e6) return `${(value / 1e6).toFixed(decimals)} М${unit}`.trim();
     if (abs >= 1e3) return `${(value / 1e3).toFixed(decimals)} к${unit}`.trim();
     if (abs >= 1) return `${value.toFixed(decimals)} ${unit}`.trim();
     if (abs >= 1e-3) return `${(value * 1e3).toFixed(decimals)} м${unit}`.trim();
-    if (abs >= 1e-6) return `${(value * 1e6).toFixed(decimals)} мкс`.trim();
-    if (abs >= 1e-9) return `${(value * 1e9).toFixed(decimals)} нс`.trim();
+
+    const isTime = (unit === 'с' || unit === 's');
+    if (abs >= 1e-6) {
+      const u = isTime ? 'мкс' : `мк${unit}`;
+      return `${(value * 1e6).toFixed(decimals)} ${u}`.trim();
+    }
+    if (abs >= 1e-9) {
+      const u = isTime ? 'нс' : `н${unit}`;
+      return `${(value * 1e9).toFixed(decimals)} ${u}`.trim();
+    }
+    if (abs >= 1e-12) {
+      const u = isTime ? 'пс' : `п${unit}`;
+      return `${(value * 1e12).toFixed(decimals)} ${u}`.trim();
+    }
     return `${value.toExponential(decimals)} ${unit}`.trim();
+  }
+
+  // Поиск кривой в снимке по id или имени (регистронезависимо)
+  function findTrace(snapshot, sourceId) {
+    if (!snapshot?.traces || !sourceId) return null;
+    if (snapshot.traces[sourceId]) return snapshot.traces[sourceId];
+    const s = String(sourceId).toLowerCase();
+    for (const [k, tr] of Object.entries(snapshot.traces)) {
+      if (k.toLowerCase() === s || (tr.name && tr.name.toLowerCase() === s)) {
+        return tr;
+      }
+    }
+    return null;
   }
 
   function formatFreq(freqHz) {
@@ -1120,18 +1148,30 @@
       left: 14, top: 12, fontSize: titleFontSize, fill: pal.text_primary, fontWeight: 'bold', fontFamily: 'Segoe UI, sans-serif'
     });
 
-    const plotId = cfg.binding?.plot_id;
+    let plotId = cfg.binding?.plot_id;
+    let targetPlot = state.template?.widgets?.find(wItem => wItem.widget_id === plotId);
+    if (!targetPlot) {
+      targetPlot = state.template?.widgets?.find(wItem => wItem.widget_type === 'plot');
+      if (targetPlot) {
+        plotId = targetPlot.widget_id;
+        cfg.binding = cfg.binding || {};
+        cfg.binding.plot_id = plotId;
+      }
+    }
+
     const lines = [];
 
-    if (state.template?.widgets) {
-      const targetPlot = state.template.widgets.find(wItem => wItem.widget_id === plotId);
-      if (targetPlot?.binding?.cursors) {
-        const c = targetPlot.binding.cursors;
-        const mode = c.mode || 'OFF';
-        const tid = c.source || targetPlot.binding?.trace_ids?.[0];
-        const trace = tid ? state.snapshot?.traces?.[tid] : null;
-        const xUnit = trace?.x_unit || 'с';
-        const yUnit = trace?.y_unit || 'В';
+    if (targetPlot?.binding?.cursors) {
+      const c = targetPlot.binding.cursors;
+      const mode = c.mode || 'OFF';
+      const tid = c.source || targetPlot.binding?.trace_ids?.[0];
+      const trace = tid ? findTrace(state.snapshot, tid) : null;
+      const xUnit = trace?.x_unit || 'с';
+      const yUnit = trace?.y_unit || 'В';
+
+      if (mode !== 'OFF') {
+        const traceLabel = trace?.name || (tid ? tid.toUpperCase() : 'CH1');
+        lines.push({ text: `Канал: ${traceLabel}`, color: trace?.color || pal.text_secondary });
 
         if (mode === 'X' || mode === 'XY') {
           if (c.x1 !== undefined) {
@@ -1172,7 +1212,7 @@
     }
 
     if (lines.length === 0) {
-      lines.push({ text: 'Курсоры не активны', color: pal.text_muted });
+      lines.push({ text: 'Курсоры не активны', color: pal.text_secondary || '#94A3B8' });
     }
 
     const elements = [bg, title];
@@ -1193,7 +1233,10 @@
   }
 
   function updateAllCursorInfoWidgets(plotId) {
-    const infos = (state.template?.widgets || []).filter(w => w.widget_type === 'cursor_info' && w.binding?.plot_id === plotId);
+    const infos = (state.template?.widgets || []).filter(w => {
+      if (w.widget_type !== 'cursor_info') return false;
+      return !w.binding?.plot_id || w.binding.plot_id === plotId;
+    });
     infos.forEach(infoCfg => {
       refreshWidget(infoCfg.widget_id, false);
     });
@@ -1374,12 +1417,13 @@
 
     const srcSel = document.getElementById('selectCursorSource');
     srcSel.innerHTML = '';
+    const currentSrc = (cCfg.source || cfg.binding?.trace_ids?.[0] || 'ch1').toLowerCase();
     if (state.snapshot?.traces) {
-      for (const tid of Object.keys(state.snapshot.traces)) {
+      for (const [tid, trace] of Object.entries(state.snapshot.traces)) {
         const opt = document.createElement('option');
         opt.value = tid;
-        opt.textContent = tid;
-        if (tid === cCfg.source) opt.selected = true;
+        opt.textContent = trace.name ? `${tid.toUpperCase()} (${trace.name})` : tid.toUpperCase();
+        if (tid.toLowerCase() === currentSrc) opt.selected = true;
         srcSel.appendChild(opt);
       }
     }
@@ -1395,16 +1439,26 @@
     const invDxEl = document.getElementById('readoutInvDx');
     const dyEl = document.getElementById('readoutDy');
 
+    const mode = cCfg?.mode || 'OFF';
+    if (mode === 'OFF') {
+      if (x1yEl) x1yEl.textContent = '-';
+      if (x2yEl) x2yEl.textContent = '-';
+      if (dxEl) dxEl.textContent = '-';
+      if (invDxEl) invDxEl.textContent = '-';
+      if (dyEl) dyEl.textContent = '-';
+      return;
+    }
+
     let boundTrace = null;
     const tid = cCfg?.source || plotCfg?.binding?.trace_ids?.[0];
-    if (tid && state.snapshot?.traces?.[tid]) {
-      boundTrace = state.snapshot.traces[tid];
+    if (tid && state.snapshot?.traces) {
+      boundTrace = findTrace(state.snapshot, tid);
     }
 
     const xUnit = boundTrace?.x_unit || 'с';
     const yUnit = boundTrace?.y_unit || 'В';
 
-    if (cCfg.x1 !== undefined && cCfg.x2 !== undefined) {
+    if ((mode === 'X' || mode === 'XY') && cCfg.x1 !== undefined && cCfg.x2 !== undefined) {
       const dx = Math.abs(cCfg.x2 - cCfg.x1);
       if (dxEl) dxEl.textContent = formatSi(dx, xUnit);
       if (invDxEl) {
@@ -1420,7 +1474,7 @@
         const yAtX2 = getTraceYAtX(boundTrace, cCfg.x2);
         if (x1yEl) x1yEl.textContent = `${formatSi(cCfg.x1, xUnit)} → ${yAtX1 !== null ? formatSi(yAtX1, yUnit) : '-'}`;
         if (x2yEl) x2yEl.textContent = `${formatSi(cCfg.x2, xUnit)} → ${yAtX2 !== null ? formatSi(yAtX2, yUnit) : '-'}`;
-        if (cCfg.mode === 'X' && yAtX1 !== null && yAtX2 !== null && dyEl) {
+        if (mode === 'X' && yAtX1 !== null && yAtX2 !== null && dyEl) {
           dyEl.textContent = formatSi(Math.abs(yAtX2 - yAtX1), yUnit);
         }
       } else {
@@ -1434,7 +1488,7 @@
       if (invDxEl) invDxEl.textContent = '-';
     }
 
-    if (cCfg.mode !== 'X') {
+    if (mode === 'Y' || mode === 'XY') {
       if (cCfg.y1 !== undefined && cCfg.y2 !== undefined) {
         const dy = Math.abs(cCfg.y2 - cCfg.y1);
         if (dyEl) dyEl.textContent = formatSi(dy, yUnit);
@@ -1452,8 +1506,8 @@
 
     let boundTrace = null;
     const tid = cCfg?.source || plotCfg?.binding?.trace_ids?.[0];
-    if (tid && state.snapshot?.traces?.[tid]) {
-      boundTrace = state.snapshot.traces[tid];
+    if (tid && state.snapshot?.traces) {
+      boundTrace = findTrace(state.snapshot, tid);
     }
     const xUnit = boundTrace?.x_unit || 'с';
     const yUnit = boundTrace?.y_unit || 'В';
@@ -1825,9 +1879,36 @@
         cfg.binding = cfg.binding || {};
         cfg.binding.cursors = cfg.binding.cursors || {};
         cfg.binding.cursors.mode = mode;
+
+        document.querySelectorAll('#cursorModeGroup .btn-seg').forEach(b => {
+          b.classList.toggle('active', b.getAttribute('data-mode') === mode);
+        });
+
         refreshWidget(cfg.widget_id, true);
+        updateCursorReadouts(cfg.binding.cursors, cfg);
+        updateCursorInputFields(cfg.binding.cursors, cfg);
+        updateAllCursorInfoWidgets(cfg.widget_id);
         saveUndoState();
       });
+    });
+
+    // Выбор канала привязки курсоров (CH1, CH2, ...)
+    document.getElementById('selectCursorSource')?.addEventListener('change', (e) => {
+      let active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'plot') {
+        active = state.canvas.getObjects().find(o => o.widgetType === 'plot');
+      }
+      if (!active || active.widgetType !== 'plot') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.cursors = cfg.binding.cursors || {};
+      cfg.binding.cursors.source = e.target.value;
+
+      updateCursorReadouts(cfg.binding.cursors, cfg);
+      updateCursorInputFields(cfg.binding.cursors, cfg);
+      updateAllCursorInfoWidgets(cfg.widget_id);
+      saveUndoState();
+      showStatus(`Канал привязки курсоров: ${e.target.value.toUpperCase()}`);
     });
 
     // Центрировать курсоры
@@ -1846,6 +1927,9 @@
       cfg.binding.cursors.y2 = lim.ymin + 0.65 * lim.ySpan;
 
       refreshWidget(cfg.widget_id, true);
+      updateCursorReadouts(cfg.binding.cursors, cfg);
+      updateCursorInputFields(cfg.binding.cursors, cfg);
+      updateAllCursorInfoWidgets(cfg.widget_id);
       saveUndoState();
       showStatus('Курсоры центрированы');
     });
@@ -1870,6 +1954,8 @@
       if (y2 !== null) cursors.y2 = y2;
 
       refreshWidget(cfg.widget_id, true);
+      updateCursorReadouts(cursors, cfg);
+      updateAllCursorInfoWidgets(cfg.widget_id);
       saveUndoState();
     };
 
