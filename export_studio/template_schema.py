@@ -72,6 +72,7 @@ class WidgetConfig:
     z_order: int = 0                           # Порядок наложения (0 = нижний)
     visible: bool = True                       # Видимость
     title: str = ""                            # Заголовок рамки виджета (если нужен)
+    locked: bool = False                       # Защита от перемещения и изменения размеров
     style: Dict[str, Any] = field(default_factory=dict) # Стили (шрифт, цвета, рамка, паддинг)
     binding: Dict[str, Any] = field(default_factory=dict) # Настройки привязки к данным
 
@@ -82,6 +83,7 @@ class WidgetConfig:
             "rect": list(self.rect),
             "z_order": self.z_order,
             "visible": self.visible,
+            "locked": self.locked,
             "title": self.title,
             "style": self.style,
             "binding": self.binding,
@@ -95,6 +97,7 @@ class WidgetConfig:
             rect=tuple(d["rect"]),
             z_order=int(d.get("z_order", 0)),
             visible=bool(d.get("visible", True)),
+            locked=bool(d.get("locked", False)),
             title=d.get("title", ""),
             style=d.get("style", {}),
             binding=d.get("binding", {}),

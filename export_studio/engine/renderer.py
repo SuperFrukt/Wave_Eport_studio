@@ -136,8 +136,11 @@ class StudioRenderer:
 
         # Опциональный заголовок плашки
         if widget.title:
-            title_sz = int(widget.style.get("title_font_size", 12))
-            title_align = widget.style.get("title_align", "left")
+            is_plot = widget.widget_type == WidgetType.PLOT
+            default_sz = 18 if is_plot else 12
+            default_align = "center" if is_plot else "left"
+            title_sz = int(widget.style.get("title_font_size", default_sz))
+            title_align = widget.style.get("title_align", default_align)
             font = self.get_font(size=title_sz, bold=True)
             bbox = draw.textbbox((0, 0), widget.title, font=font)
             title_w = bbox[2] - bbox[0]
@@ -195,15 +198,34 @@ class StudioRenderer:
                     linestyle=binding.get("grid_style", "--"), linewidth=0.6)
 
         # Отрисовываем кривые
-        is_freq_log = binding.get("log_x", False)
+        is_log_x = bool(binding.get("log_x", False))
+        is_log_y = bool(binding.get("log_y", False))
         for trace in traces:
             t_color = trace.color if trace.color else palette.trace_colors.get(trace.trace_id, "#00E5FF")
-            ax.plot(trace.x_data, trace.y_data, color=t_color,
+            x_arr = np.array(trace.x_data)
+            y_arr = np.array(trace.y_data)
+            if is_log_x:
+                mask = x_arr > 0
+                x_arr = x_arr[mask]
+                y_arr = y_arr[mask]
+            if is_log_y:
+                mask = y_arr > 0
+                x_arr = x_arr[mask]
+                y_arr = y_arr[mask]
+            ax.plot(x_arr, y_arr, color=t_color,
                     linewidth=trace.line_width, linestyle=trace.line_style,
                     label=trace.name if binding.get("show_legend", True) else None)
 
-            if trace.trace_type == TraceType.FREQUENCY_DOMAIN and is_freq_log:
+        if is_log_x:
+            try:
                 ax.set_xscale("log")
+            except Exception:
+                pass
+        if is_log_y:
+            try:
+                ax.set_yscale("log")
+            except Exception:
+                pass
 
         # Пределы отображения (Display Limits)
         if not binding.get("auto_x", True):
@@ -211,7 +233,14 @@ class StudioRenderer:
             xmax = binding.get("xmax")
             if xmin is not None and xmax is not None:
                 try:
-                    ax.set_xlim(float(xmin), float(xmax))
+                    f_xmin = float(xmin)
+                    f_xmax = float(xmax)
+                    if is_log_x:
+                        if f_xmin <= 0:
+                            f_xmin = 1e-12
+                        if f_xmax <= f_xmin:
+                            f_xmax = f_xmin * 10
+                    ax.set_xlim(f_xmin, f_xmax)
                 except Exception:
                     pass
         if not binding.get("auto_y", True):
@@ -219,7 +248,14 @@ class StudioRenderer:
             ymax = binding.get("ymax")
             if ymin is not None and ymax is not None:
                 try:
-                    ax.set_ylim(float(ymin), float(ymax))
+                    f_ymin = float(ymin)
+                    f_ymax = float(ymax)
+                    if is_log_y:
+                        if f_ymin <= 0:
+                            f_ymin = 1e-12
+                        if f_ymax <= f_ymin:
+                            f_ymax = f_ymin * 10
+                    ax.set_ylim(f_ymin, f_ymax)
                 except Exception:
                     pass
 

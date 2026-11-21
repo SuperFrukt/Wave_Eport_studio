@@ -66,10 +66,26 @@
 
       <div class="toolbar-divider"></div>
 
-      <!-- История действий (Undo / Redo) -->
+      <!-- История действий (Undo / Redo / Clipboard / Grid / Align) -->
       <div class="toolbar-section history-section">
         <button id="btnUndo" class="btn btn-icon" title="Отмена действия (Ctrl+Z)">↩</button>
         <button id="btnRedo" class="btn btn-icon" title="Повтор действия (Ctrl+Y)">↪</button>
+        <div class="toolbar-divider"></div>
+        <button id="btnCopyWidget" class="btn btn-icon" title="Копировать виджет (Ctrl+C)">📋</button>
+        <button id="btnPasteWidget" class="btn btn-icon" title="Вставить виджет (Ctrl+V)">📥</button>
+        <button id="btnDuplicateWidget" class="btn btn-icon" title="Дублировать виджет (Ctrl+D)">📑</button>
+        <button id="btnLockWidget" class="btn btn-icon" title="Заблокировать/разблокировать (Lock)">🔓</button>
+        <div class="toolbar-divider"></div>
+        <button id="btnToggleGrid" class="btn btn-icon active" title="Показать/скрыть сетку (Ctrl+')">⊞</button>
+        <button id="btnToggleSnap" class="btn btn-icon active" title="Привязка к сетке (Snap)">🧲</button>
+        <div class="toolbar-divider"></div>
+        <button id="btnAlignLeft" class="btn btn-icon" title="Выровнять по левому краю">⇤</button>
+        <button id="btnAlignCenterH" class="btn btn-icon" title="По центру горизонтально">⇥⇤</button>
+        <button id="btnAlignRight" class="btn btn-icon" title="Выровнять по правому краю">⇥</button>
+        <button id="btnAlignTop" class="btn btn-icon" title="Выровнять по верхнему краю">⤒</button>
+        <button id="btnAlignCenterV" class="btn btn-icon" title="По центру вертикально">⤓⤒</button>
+        <button id="btnAlignBottom" class="btn btn-icon" title="Выровнять по нижнему краю">⤓</button>
+        <div class="toolbar-divider"></div>
         <button id="btnDeleteWidget" class="btn btn-icon btn-danger" title="Удалить выбранный виджет (Delete)">🗑</button>
       </div>
 
@@ -175,6 +191,26 @@
                 <div class="form-row">
                   <label>H:</label>
                   <input type="number" id="propWidgetH">
+                </div>
+              </div>
+
+              <!-- Блокировка и выравнивание -->
+              <div class="form-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="propWidgetLocked">
+                  🔒 Заблокировать от сдвига (Lock)
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label>Выравнивание на листе:</label>
+                <div class="btn-group-segmented align-btn-group">
+                  <button type="button" id="btnInspAlignLeft" class="btn-seg" title="По левому краю">⇤</button>
+                  <button type="button" id="btnInspAlignCenterH" class="btn-seg" title="По центру гор.">⇥⇤</button>
+                  <button type="button" id="btnInspAlignRight" class="btn-seg" title="По правому краю">⇥</button>
+                  <button type="button" id="btnInspAlignTop" class="btn-seg" title="По верхнему краю">⤒</button>
+                  <button type="button" id="btnInspAlignCenterV" class="btn-seg" title="По центру верт.">⤓⤒</button>
+                  <button type="button" id="btnInspAlignBottom" class="btn-seg" title="По нижнему краю">⤓</button>
                 </div>
               </div>
 
@@ -343,6 +379,16 @@
                 <div class="readout-row"><span class="readout-label">ΔY:</span> <span id="readoutDy" class="readout-val">-</span></div>
               </div>
 
+              <h4>Тип шкалы осей</h4>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label><input type="checkbox" id="plotLogX"> Логарифм X (log X)</label>
+                </div>
+                <div class="form-row">
+                  <label><input type="checkbox" id="plotLogY"> Логарифм Y (log Y)</label>
+                </div>
+              </div>
+
               <h4>Пределы шкалы</h4>
               <div class="form-row">
                 <label>Автоматические пределы:</label>
@@ -411,6 +457,26 @@
         <span id="canvasSizeLabel">1920 × 1080 px</span>
       </div>
     </footer>
+  </div>
+
+  <!-- ВСПЛЫВАЮЩЕЕ КОНТЕКСТНОЕ МЕНЮ (ПКМ) -->
+  <div id="contextMenu" class="context-menu">
+    <div class="context-menu-item" id="ctxCopy"><span>📋 Копировать</span><span class="context-menu-shortcut">Ctrl+C</span></div>
+    <div class="context-menu-item" id="ctxPaste"><span>📥 Вставить</span><span class="context-menu-shortcut">Ctrl+V</span></div>
+    <div class="context-menu-item" id="ctxDuplicate"><span>📑 Дублировать</span><span class="context-menu-shortcut">Ctrl+D</span></div>
+    <div class="context-menu-divider"></div>
+    <div class="context-menu-item" id="ctxLock"><span id="ctxLockText">🔒 Заблокировать</span><span class="context-menu-shortcut">Lock</span></div>
+    <div class="context-menu-item" id="ctxBringForward"><span>▲ На передний план</span><span class="context-menu-shortcut">Front</span></div>
+    <div class="context-menu-item" id="ctxSendBackward"><span>▼ На задний план</span><span class="context-menu-shortcut">Back</span></div>
+    <div class="context-menu-divider"></div>
+    <div class="context-menu-item" id="ctxAlignLeft"><span>⇤ Выровнять влево</span><span class="context-menu-shortcut">Left</span></div>
+    <div class="context-menu-item" id="ctxAlignCenterH"><span>⇥⇤ По центру гор.</span><span class="context-menu-shortcut">Center</span></div>
+    <div class="context-menu-item" id="ctxAlignRight"><span>⇥ Выровнять вправо</span><span class="context-menu-shortcut">Right</span></div>
+    <div class="context-menu-item" id="ctxAlignTop"><span>⤒ Выровнять вверх</span><span class="context-menu-shortcut">Top</span></div>
+    <div class="context-menu-item" id="ctxAlignCenterV"><span>⤓⤒ По центру верт.</span><span class="context-menu-shortcut">VCenter</span></div>
+    <div class="context-menu-item" id="ctxAlignBottom"><span>⤓ Выровнять вниз</span><span class="context-menu-shortcut">Bottom</span></div>
+    <div class="context-menu-divider"></div>
+    <div class="context-menu-item danger" id="ctxDelete"><span>🗑 Удалить</span><span class="context-menu-shortcut">Del</span></div>
   </div>
 
   <!-- Главный скрипт логики редактора -->

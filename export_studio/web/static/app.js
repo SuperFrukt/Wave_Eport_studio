@@ -24,6 +24,16 @@
     guides: { x: null, y: null },
     zoomLevel: 1.0,
     plotCursors: {}, // plotId -> { x1, x2, y1, y2 }
+    clipboard: null, // Буфер обмена виджетов
+    _pasteCount: 0,
+    showGrid: true, // Отображение сетки
+    gridSnap: true, // Привязка к сетке
+    gridSize: 20, // Шаг сетки (px)
+    isPanning: false, // Флаг панорамирования холста
+    isSpacePressed: false, // Удержание клавиши Пробел
+    panX: 0,
+    panY: 0,
+    panStart: { clientX: 0, clientY: 0, panX: 0, panY: 0 },
   };
 
   // ── ИНЖЕНЕРНЫЙ ПАРСЕР ЧИСЕЛ С ПРИСТАВКАМИ И ИСПРАВЛЕНИЕМ РАСКЛАДКИ ────────
@@ -296,6 +306,7 @@
           title: 'ОСЦИЛЛОГРАММА (ВРЕМЕННАЯ ОБЛАСТЬ)',
           rect: [40, 80, 1340, 950],
           z_order: 2,
+          style: { title_align: 'center', title_font_size: 18 },
           binding: {
             trace_ids: ['ch1', 'ch2'],
             auto_x: true, auto_y: true,
@@ -363,13 +374,37 @@
     state.canvas.on('after:render', renderSmartGuides);
 
     state.canvas.on('mouse:down', function (opt) {
+      if (opt.e.button === 1 || (state.isSpacePressed && opt.e.button === 0)) {
+        opt.e.preventDefault();
+        opt.e.stopPropagation();
+        startPanning(opt.e);
+        return;
+      }
+      if (opt.e.button === 2) {
+        opt.e.preventDefault();
+        opt.e.stopPropagation();
+        showContextMenu(opt.e.clientX, opt.e.clientY, opt.target);
+        return;
+      }
+      hideContextMenu();
+
       if (opt.target?.isPlotCursor) {
         state._activePlotCursor = opt.target;
         state._parentPlotOfCursor = opt.target.targetPlotId;
       }
     });
 
+    state.canvas.on('mouse:move', function (opt) {
+      if (state.isPanning) {
+        doPanning(opt.e);
+      }
+    });
+
     state.canvas.on('mouse:up', function (opt) {
+      if (state.isPanning) {
+        stopPanning();
+        return;
+      }
       if (state._activePlotCursor && state._parentPlotOfCursor) {
         const plotId = state._parentPlotOfCursor;
         const plotObj = state.canvas.getObjects().find(o => o.widgetId === plotId);
@@ -388,25 +423,73 @@
     state.canvas.on('mouse:wheel', function (opt) {
       const delta = opt.e.deltaY;
       let zoom = state.zoomLevel * (delta < 0 ? 1.08 : 0.92);
-      setZoomLevel(zoom);
+      const vp = document.getElementById('canvasViewport');
+      const vpRect = vp ? vp.getBoundingClientRect() : { left: 0, top: 0 };
+      const originPoint = {
+        x: opt.e.clientX - vpRect.left,
+        y: opt.e.clientY - vpRect.top
+      };
+      setZoomLevel(zoom, originPoint);
       opt.e.preventDefault();
       opt.e.stopPropagation();
     });
+
+    // Дополнительные обработчики панорамирования колесиком на самом контейнере вьюпорта
+    const vp = document.getElementById('canvasViewport');
+    if (vp) {
+      vp.addEventListener('mousedown', function (e) {
+        if (e.button === 1 || (state.isSpacePressed && e.button === 0)) {
+          e.preventDefault();
+          startPanning(e);
+        }
+      });
+      vp.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        showContextMenu(e.clientX, e.clientY, null);
+      });
+      window.addEventListener('mousemove', function (e) {
+        if (state.isPanning) doPanning(e);
+      });
+      window.addEventListener('mouseup', function (e) {
+        if (state.isPanning) stopPanning();
+      });
+    }
   }
 
   // ── ЗУММИРОВАНИЕ И МАСШТАБИРОВАНИЕ ХОЛСТА ──────────────────────────────────
-  function setZoomLevel(newZoom) {
+  function setZoomLevel(newZoom, originPoint) {
     newZoom = Math.max(0.15, Math.min(3.0, newZoom));
+    const oldZoom = state.zoomLevel;
     state.zoomLevel = newZoom;
 
     const origW = state.template?.canvas?.width || 1920;
     const origH = state.template?.canvas?.height || 1080;
 
+    const vp = document.getElementById('canvasViewport');
+    if (vp && oldZoom > 0) {
+      const focusX = originPoint ? originPoint.x : (vp.clientWidth / 2);
+      const focusY = originPoint ? originPoint.y : (vp.clientHeight / 2);
+      state.panX = Math.round(focusX - (focusX - state.panX) * (newZoom / oldZoom));
+      state.panY = Math.round(focusY - (focusY - state.panY) * (newZoom / oldZoom));
+      applyPanTransform();
+    }
+
+    const scaledW = Math.round(origW * newZoom);
+    const scaledH = Math.round(origH * newZoom);
+
     state.canvas.setDimensions({
-      width: Math.round(origW * newZoom),
-      height: Math.round(origH * newZoom),
+      width: scaledW,
+      height: scaledH,
     });
     state.canvas.setZoom(newZoom);
+
+    const wrapper = document.getElementById('canvasWrapper');
+    if (wrapper) {
+      wrapper.style.width = `${scaledW}px`;
+      wrapper.style.height = `${scaledH}px`;
+    }
+
+    updateGridDisplay();
 
     const zoomLbl = document.getElementById('canvasZoomLabel');
     if (zoomLbl) zoomLbl.textContent = `${Math.round(newZoom * 100)}%`;
@@ -416,15 +499,449 @@
     const vp = document.getElementById('canvasViewport');
     if (!vp) return;
 
-    const pad = 60;
-    const availW = Math.max(200, vp.clientWidth - pad);
-    const availH = Math.max(200, vp.clientHeight - pad);
+    const pad = 40;
+    const availW = Math.max(200, vp.clientWidth - pad * 2);
+    const availH = Math.max(200, vp.clientHeight - pad * 2);
 
     const origW = state.template?.canvas?.width || 1920;
     const origH = state.template?.canvas?.height || 1080;
 
     const scale = Math.min(availW / origW, availH / origH, 1.0);
-    setZoomLevel(scale);
+    state.zoomLevel = scale;
+
+    const scaledW = Math.round(origW * scale);
+    const scaledH = Math.round(origH * scale);
+
+    state.canvas.setDimensions({
+      width: scaledW,
+      height: scaledH,
+    });
+    state.canvas.setZoom(scale);
+
+    const wrapper = document.getElementById('canvasWrapper');
+    if (wrapper) {
+      wrapper.style.width = `${scaledW}px`;
+      wrapper.style.height = `${scaledH}px`;
+    }
+
+    state.panX = Math.round((vp.clientWidth - scaledW) / 2);
+    state.panY = Math.round((vp.clientHeight - scaledH) / 2);
+    applyPanTransform();
+    updateGridDisplay();
+
+    const zoomLbl = document.getElementById('canvasZoomLabel');
+    if (zoomLbl) zoomLbl.textContent = `${Math.round(scale * 100)}%`;
+  }
+
+  // ── ПАНОРАМИРОВАНИЕ ХОЛСТА (КОЛЕСИКО / ПРОБЕЛ + DRAG) ─────────────────────
+  function startPanning(e) {
+    state.isPanning = true;
+    const vp = document.getElementById('canvasViewport');
+    state.panStart = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      panX: state.panX || 0,
+      panY: state.panY || 0,
+    };
+    if (vp) vp.classList.add('panning');
+  }
+
+  function doPanning(e) {
+    if (!state.isPanning) return;
+    const dx = e.clientX - state.panStart.clientX;
+    const dy = e.clientY - state.panStart.clientY;
+    state.panX = state.panStart.panX + dx;
+    state.panY = state.panStart.panY + dy;
+    applyPanTransform();
+  }
+
+  function stopPanning() {
+    if (state.isPanning) {
+      state.isPanning = false;
+      const vp = document.getElementById('canvasViewport');
+      if (vp) vp.classList.remove('panning');
+    }
+  }
+
+  function applyPanTransform() {
+    const wrapper = document.getElementById('canvasWrapper');
+    if (wrapper) {
+      wrapper.style.transform = `translate(${state.panX || 0}px, ${state.panY || 0}px)`;
+    }
+  }
+
+  function resetPan() {
+    state.panX = 0;
+    state.panY = 0;
+    applyPanTransform();
+  }
+
+  // ── СЕТКА ХОЛСТА И ПРИВЯЗКА (GRID & SNAP) ──────────────────────────────────
+  function updateGridDisplay() {
+    const wrapper = document.getElementById('canvasWrapper');
+    if (!wrapper) return;
+    wrapper.classList.toggle('show-grid', !!state.showGrid);
+    const scaledSize = Math.max(8, Math.round((state.gridSize || 20) * state.zoomLevel));
+    wrapper.style.setProperty('--grid-scaled-size', `${scaledSize}px`);
+    const btn = document.getElementById('btnToggleGrid');
+    if (btn) btn.classList.toggle('active', !!state.showGrid);
+  }
+
+  function toggleGridDisplay(forceState) {
+    state.showGrid = forceState !== undefined ? forceState : !state.showGrid;
+    updateGridDisplay();
+    showStatus(state.showGrid ? 'Сетка включена' : 'Сетка скрыта');
+  }
+
+  function toggleGridSnap(forceState) {
+    state.gridSnap = forceState !== undefined ? forceState : !state.gridSnap;
+    if (state.template?.canvas) {
+      state.template.canvas.grid_snap = state.gridSnap;
+    }
+    const btn = document.getElementById('btnToggleSnap');
+    if (btn) btn.classList.toggle('active', state.gridSnap);
+    const chk = document.getElementById('canvasGridSnap');
+    if (chk) chk.checked = state.gridSnap;
+    showStatus(state.gridSnap ? `Привязка к сетке: ${state.gridSize} px` : 'Свободное перемещение (без сетки)');
+  }
+
+  // ── БЛОКИРОВКА ВИДЖЕТОВ (LOCK / UNLOCK) ───────────────────────────────────
+  function toggleLockSelectedWidget(forceState) {
+    const active = state.canvas.getActiveObject();
+    if (!active || active.isPlotCursor || !active.widgetConfig) {
+      showStatus('Сначала выделите виджет на холсте для блокировки');
+      return;
+    }
+    const isLocked = forceState !== undefined ? forceState : !active.widgetConfig.locked;
+    active.widgetConfig.locked = isLocked;
+
+    active.set({
+      lockMovementX: isLocked,
+      lockMovementY: isLocked,
+      lockScalingX: isLocked,
+      lockScalingY: isLocked,
+      lockRotation: isLocked,
+      hasControls: !isLocked,
+      hoverCursor: isLocked ? 'not-allowed' : 'move'
+    });
+    active.setCoords();
+    state.canvas.requestRenderAll();
+
+    const chk = document.getElementById('propWidgetLocked');
+    if (chk) chk.checked = isLocked;
+    const lockBtn = document.getElementById('btnLockWidget');
+    if (lockBtn) {
+      lockBtn.textContent = isLocked ? '🔒' : '🔓';
+      lockBtn.classList.toggle('active', isLocked);
+    }
+    const ctxTxt = document.getElementById('ctxLockText');
+    if (ctxTxt) ctxTxt.textContent = isLocked ? '🔓 Разблокировать' : '🔒 Заблокировать';
+
+    saveUndoState();
+    showStatus(isLocked ? 'Виджет заблокирован от сдвига (Lock)' : 'Виджет разблокирован');
+  }
+
+  // ── БУФЕР ОБМЕНА (COPY / PASTE / DUPLICATE: SINGLE & GROUP) ───────────────
+  function copySelected() {
+    const active = state.canvas.getActiveObject();
+    if (!active || active.isPlotCursor) {
+      showStatus('Сначала выделите виджет на холсте для копирования');
+      return;
+    }
+
+    if (active.type === 'activeSelection') {
+      const objs = active.getObjects().filter(o => o.widgetId && o.widgetConfig);
+      if (objs.length === 0) {
+        showStatus('Нет доступных виджетов для копирования');
+        return;
+      }
+      state.clipboard = {
+        isGroup: true,
+        widgets: objs.map(o => JSON.parse(JSON.stringify(o.widgetConfig)))
+      };
+      state._pasteCount = 0;
+      showStatus(`Скопирована группа виджетов (${objs.length} шт.)`);
+    } else if (active.widgetConfig) {
+      state.clipboard = {
+        isGroup: false,
+        widgets: [JSON.parse(JSON.stringify(active.widgetConfig))]
+      };
+      state._pasteCount = 0;
+      showStatus(`Скопировано в буфер: ${active.widgetType} (${active.widgetConfig.title || active.widgetId})`);
+    }
+  }
+
+  function paste() {
+    if (!state.clipboard || !state.clipboard.widgets || state.clipboard.widgets.length === 0 || !state.template) {
+      showStatus('Буфер обмена пуст (скопируйте виджет через Ctrl+C)');
+      return;
+    }
+
+    state._pasteCount = (state._pasteCount || 0) + 1;
+    const offset = state._pasteCount * (state.gridSize || 20);
+
+    const canvasW = state.template.canvas?.width || 1920;
+    const canvasH = state.template.canvas?.height || 1080;
+
+    const newCreatedObjects = [];
+
+    state.clipboard.widgets.forEach((srcWidget, idx) => {
+      const clone = JSON.parse(JSON.stringify(srcWidget));
+      clone.widget_id = `${clone.widget_type}_${Date.now().toString(36)}_${idx}`;
+      clone.locked = false;
+      clone.rect = [...clone.rect];
+      const maxW = canvasW - clone.rect[2];
+      const maxH = canvasH - clone.rect[3];
+      clone.rect[0] = Math.max(0, Math.min(maxW, clone.rect[0] + offset));
+      clone.rect[1] = Math.max(0, Math.min(maxH, clone.rect[1] + offset));
+      clone.z_order = state.template.widgets.length + 1;
+
+      state.template.widgets.push(clone);
+      createFabricWidget(clone);
+
+      const fObj = state.canvas.getObjects().find(o => o.widgetId === clone.widget_id);
+      if (fObj) newCreatedObjects.push(fObj);
+    });
+
+    saveUndoState();
+
+    if (newCreatedObjects.length > 1) {
+      const newSel = new fabric.ActiveSelection(newCreatedObjects, { canvas: state.canvas });
+      state.canvas.setActiveObject(newSel);
+      state.canvas.requestRenderAll();
+      showStatus(`Вставлена группа виджетов (${newCreatedObjects.length} шт.)`);
+    } else if (newCreatedObjects.length === 1) {
+      state.canvas.setActiveObject(newCreatedObjects[0]);
+      updateInspectorFromSelectedObject(newCreatedObjects[0]);
+      state.canvas.requestRenderAll();
+      showStatus(`Вставлен виджет: ${newCreatedObjects[0].widgetType}`);
+    }
+  }
+
+  function duplicateSelected() {
+    const active = state.canvas.getActiveObject();
+    if (!active || active.isPlotCursor || (!active.widgetConfig && active.type !== 'activeSelection')) {
+      showStatus('Сначала выделите виджет или группу для дублирования');
+      return;
+    }
+    copySelected();
+    paste();
+  }
+
+  // ── ВЫРАВНИВАНИЕ ВИДЖЕТОВ (ALIGNMENT: SINGLE & ACTIVE SELECTION) ───────────
+  function alignSelectedWidget(dir) {
+    const active = state.canvas.getActiveObject();
+    if (!active || active.isPlotCursor) {
+      showStatus('Сначала выделите виджет или группу виджетов');
+      return;
+    }
+
+    // ── СЛУЧАЙ А: Выделена группа объектов (ActiveSelection) ──
+    if (active.type === 'activeSelection') {
+      const objects = active.getObjects().filter(o => o.widgetId && !o.widgetConfig?.locked);
+      if (objects.length === 0) {
+        showStatus('Все выбранные объекты заблокированы');
+        return;
+      }
+
+      // Разбираем группу в абсолютные координаты холста
+      state.canvas.discardActiveObject();
+
+      const items = objects.map(obj => {
+        const w = Math.round(obj.width * (obj.scaleX || 1));
+        const h = Math.round(obj.height * (obj.scaleY || 1));
+        return {
+          obj: obj,
+          left: obj.left,
+          top: obj.top,
+          width: w,
+          height: h,
+          right: obj.left + w,
+          bottom: obj.top + h,
+        };
+      });
+
+      const minLeft = Math.min(...items.map(it => it.left));
+      const maxRight = Math.max(...items.map(it => it.right));
+      const minTop = Math.min(...items.map(it => it.top));
+      const maxBottom = Math.max(...items.map(it => it.bottom));
+      const groupCenterH = Math.round((minLeft + maxRight) / 2);
+      const groupCenterV = Math.round((minTop + maxBottom) / 2);
+
+      items.forEach(it => {
+        let newL = it.left;
+        let newT = it.top;
+
+        switch (dir) {
+          case 'left':
+            newL = minLeft;
+            break;
+          case 'right':
+            newL = maxRight - it.width;
+            break;
+          case 'centerH':
+          case 'center_h':
+            newL = Math.round(groupCenterH - it.width / 2);
+            break;
+          case 'top':
+            newT = minTop;
+            break;
+          case 'bottom':
+            newT = maxBottom - it.height;
+            break;
+          case 'centerV':
+          case 'center_v':
+            newT = Math.round(groupCenterV - it.height / 2);
+            break;
+        }
+
+        if (state.gridSnap) {
+          const gs = state.gridSize || 20;
+          newL = Math.round(newL / gs) * gs;
+          newT = Math.round(newT / gs) * gs;
+        }
+
+        const dL = newL - it.obj.left;
+        const dT = newT - it.obj.top;
+
+        it.obj.set({ left: newL, top: newT });
+        it.obj.setCoords();
+        syncObjectToTemplate(it.obj);
+
+        if (it.obj.widgetType === 'plot') {
+          shiftPlotCursors(it.obj.widgetId, dL, dT);
+          it.obj._prevLeft = newL;
+          it.obj._prevTop = newT;
+        }
+      });
+
+      const newSelection = new fabric.ActiveSelection(objects, { canvas: state.canvas });
+      state.canvas.setActiveObject(newSelection);
+      state.canvas.requestRenderAll();
+      saveUndoState();
+      showStatus(`Выравнивание группы (${objects.length}): ${dir}`);
+      return;
+    }
+
+    // ── СЛУЧАЙ Б: Выделен один одиночный виджет (относительно листа) ──
+    if (!active.widgetConfig) return;
+    if (active.widgetConfig.locked) {
+      showStatus('Виджет заблокирован (снимите замок перед выравниванием)');
+      return;
+    }
+
+    const canvasW = state.template?.canvas?.width || 1920;
+    const canvasH = state.template?.canvas?.height || 1080;
+    const objW = Math.round(active.width * (active.scaleX || 1));
+    const objH = Math.round(active.height * (active.scaleY || 1));
+
+    let targetL = active.left;
+    let targetT = active.top;
+
+    switch (dir) {
+      case 'left':
+        targetL = 0;
+        break;
+      case 'centerH':
+      case 'center_h':
+        targetL = Math.round((canvasW - objW) / 2);
+        break;
+      case 'right':
+        targetL = canvasW - objW;
+        break;
+      case 'top':
+        targetT = 0;
+        break;
+      case 'centerV':
+      case 'center_v':
+        targetT = Math.round((canvasH - objH) / 2);
+        break;
+      case 'bottom':
+        targetT = canvasH - objH;
+        break;
+    }
+
+    if (state.gridSnap) {
+      const gs = state.gridSize || 20;
+      targetL = Math.round(targetL / gs) * gs;
+      targetT = Math.round(targetT / gs) * gs;
+    }
+
+    const dL = targetL - active.left;
+    const dT = targetT - active.top;
+
+    active.set({ left: targetL, top: targetT });
+    active.setCoords();
+    syncObjectToTemplate(active);
+    updateInspectorFromSelectedObject(active);
+
+    if (active.widgetType === 'plot') {
+      shiftPlotCursors(active.widgetId, dL, dT);
+      active._prevLeft = targetL;
+      active._prevTop = targetT;
+      refreshWidget(active.widgetId, true);
+    } else {
+      state.canvas.requestRenderAll();
+    }
+    saveUndoState();
+    showStatus(`Выравнивание: ${dir}`);
+  }
+
+  // ── КОНТЕКСТНОЕ МЕНЮ (CONTEXT MENU) ───────────────────────────────────────
+  function showContextMenu(clientX, clientY, targetObj) {
+    const menu = document.getElementById('contextMenu');
+    if (!menu) return;
+
+    if (targetObj && !targetObj.isPlotCursor && targetObj.widgetId) {
+      state.canvas.setActiveObject(targetObj);
+      state.selectedObject = targetObj;
+      updateInspectorFromSelectedObject(targetObj);
+      state.canvas.requestRenderAll();
+    }
+
+    const active = state.canvas.getActiveObject();
+    const hasActive = !!(active && !active.isPlotCursor && (active.widgetId || active.type === 'activeSelection'));
+    const isLocked = !!active?.widgetConfig?.locked;
+
+    const widgetActionIds = [
+      'ctxCopy', 'ctxDuplicate', 'ctxLock', 'ctxBringForward', 'ctxSendBackward',
+      'ctxAlignLeft', 'ctxAlignCenterH', 'ctxAlignRight', 'ctxAlignTop',
+      'ctxAlignCenterV', 'ctxAlignBottom', 'ctxDelete'
+    ];
+    widgetActionIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = hasActive ? 'flex' : 'none';
+    });
+
+    const pasteEl = document.getElementById('ctxPaste');
+    if (pasteEl) pasteEl.style.display = state.clipboard ? 'flex' : 'none';
+
+    const ctxLockTxt = document.getElementById('ctxLockText');
+    if (ctxLockTxt) ctxLockTxt.textContent = isLocked ? '🔓 Разблокировать' : '🔒 Заблокировать';
+
+    menu.style.display = 'block';
+    menu.classList.add('active');
+
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    const menuW = menu.offsetWidth || 210;
+    const menuH = menu.offsetHeight || 320;
+
+    let posX = clientX;
+    let posY = clientY;
+    if (posX + menuW > winW) posX = Math.max(10, winW - menuW - 10);
+    if (posY + menuH > winH) posY = Math.max(10, winH - menuH - 10);
+
+    menu.style.left = `${posX}px`;
+    menu.style.top = `${posY}px`;
+  }
+
+  function hideContextMenu() {
+    const menu = document.getElementById('contextMenu');
+    if (menu) {
+      menu.classList.remove('active');
+      menu.style.display = 'none';
+    }
   }
 
   // ── ОБРАБОТЧИК МАСШТАБИРОВАНИЯ (Scaling) ВИДЖЕТОВ И КУРСОРОВ ───────────────
@@ -486,6 +1003,22 @@
       return;
     }
 
+    // Если виджет заблокирован от сдвига (Lock), возвращаем на исходную позицию
+    if (target.widgetConfig?.locked) {
+      target.left = target._prevLeft !== undefined ? target._prevLeft : target.left;
+      target.top = target._prevTop !== undefined ? target._prevTop : target.top;
+      target.setCoords();
+      state.canvas.requestRenderAll();
+      return;
+    }
+
+    // Привязка к координатной сетке (Snap to Grid)
+    if (state.gridSnap) {
+      const gs = state.gridSize || 20;
+      target.left = Math.round(target.left / gs) * gs;
+      target.top = Math.round(target.top / gs) * gs;
+    }
+
     if (target.widgetType === 'plot') {
       const prevL = target._prevLeft !== undefined ? target._prevLeft : target.left;
       const prevT = target._prevTop !== undefined ? target._prevTop : target.top;
@@ -496,6 +1029,20 @@
       target._prevTop = target.top;
 
       shiftPlotCursors(target.widgetId, dL, dT);
+    } else if (target.type === 'activeSelection') {
+      const prevL = target._prevLeft !== undefined ? target._prevLeft : target.left;
+      const prevT = target._prevTop !== undefined ? target._prevTop : target.top;
+      const dL = target.left - prevL;
+      const dT = target.top - prevT;
+
+      target._prevLeft = target.left;
+      target._prevTop = target.top;
+
+      target.forEachObject(obj => {
+        if (obj.widgetType === 'plot') {
+          shiftPlotCursors(obj.widgetId, dL, dT);
+        }
+      });
     }
 
     handleSmartGuides(target);
@@ -523,7 +1070,9 @@
       cursorObj.top = plotAbsTop - 18;
 
       const ratio = (cursorObj.left - plotAbsLeft) / lim.plotW;
-      const val = lim.xmin + ratio * (lim.xmax - lim.xmin);
+      const val = lim.isLogX
+        ? Math.pow(10, lim.logXmin + ratio * lim.logXSpan)
+        : lim.xmin + ratio * (lim.xmax - lim.xmin);
 
       if (cursorObj.cursorId === 'x1') cursors.x1 = val;
       if (cursorObj.cursorId === 'x2') cursors.x2 = val;
@@ -534,7 +1083,9 @@
       cursorObj.left = plotAbsLeft - 28;
 
       const ratio = (plotAbsBottom - cursorObj.top) / lim.plotH;
-      const val = lim.ymin + ratio * (lim.ymax - lim.ymin);
+      const val = lim.isLogY
+        ? Math.pow(10, lim.logYmin + ratio * lim.logYSpan)
+        : lim.ymin + ratio * (lim.ymax - lim.ymin);
 
       if (cursorObj.cursorId === 'y1') cursors.y1 = val;
       if (cursorObj.cursorId === 'y2') cursors.y2 = val;
@@ -644,9 +1195,22 @@
     state.canvas.requestRenderAll();
 
     if (!e.target.isPlotCursor) {
+      if (e.target.widgetConfig?.locked) {
+        e.target.left = e.target._prevLeft !== undefined ? e.target._prevLeft : e.target.left;
+        e.target.top = e.target._prevTop !== undefined ? e.target._prevTop : e.target.top;
+        e.target.setCoords();
+        state.canvas.requestRenderAll();
+        return;
+      }
+
       if (e.target.scaleX !== 1 || e.target.scaleY !== 1) {
-        const newW = Math.round(e.target.width * (e.target.scaleX || 1));
-        const newH = Math.round(e.target.height * (e.target.scaleY || 1));
+        let newW = Math.round(e.target.width * (e.target.scaleX || 1));
+        let newH = Math.round(e.target.height * (e.target.scaleY || 1));
+        if (state.gridSnap) {
+          const gs = state.gridSize || 20;
+          newW = Math.max(gs, Math.round(newW / gs) * gs);
+          newH = Math.max(gs, Math.round(newH / gs) * gs);
+        }
         e.target.set({
           width: newW,
           height: newH,
@@ -656,6 +1220,14 @@
         syncObjectToTemplate(e.target);
         refreshWidget(e.target.widgetId, true);
       } else {
+        if (state.gridSnap) {
+          const gs = state.gridSize || 20;
+          e.target.set({
+            left: Math.round(e.target.left / gs) * gs,
+            top: Math.round(e.target.top / gs) * gs
+          });
+          e.target.setCoords();
+        }
         syncObjectToTemplate(e.target);
         updateInspectorFromSelectedObject(e.target);
       }
@@ -673,9 +1245,12 @@
     state.template = template;
     const canvasCfg = template.canvas || { width: 1920, height: 1080, theme: 'dark' };
     state.currentTheme = canvasCfg.theme || 'dark';
+    state.gridSnap = canvasCfg.grid_snap !== false;
+    state.gridSize = canvasCfg.grid_size || 20;
 
     const pal = getPalette(state.currentTheme);
     updateCanvasDimensions(canvasCfg.width, canvasCfg.height);
+    updateGridDisplay();
 
     removeAllPlotCursors();
     state.canvas.clear();
@@ -728,6 +1303,19 @@
       fabricObj.widgetConfig = widgetConfig;
       fabricObj._prevLeft = x;
       fabricObj._prevTop = y;
+
+      if (widgetConfig.locked) {
+        fabricObj.set({
+          lockMovementX: true,
+          lockMovementY: true,
+          lockScalingX: true,
+          lockScalingY: true,
+          lockRotation: true,
+          hasControls: false,
+          hoverCursor: 'not-allowed',
+        });
+      }
+
       state.canvas.add(fabricObj);
 
       if (widgetConfig.widget_type === 'plot') {
@@ -822,7 +1410,7 @@
 
     const titleText = cfg.title || '';
     if (titleText) {
-      const titleAlign = style.title_align || 'left';
+      const titleAlign = style.title_align || 'center';
       let titleLeft = 16;
       let titleOriginX = 'left';
       if (titleAlign === 'center') {
@@ -867,76 +1455,176 @@
       }
     }
 
-    const dataXmin = allX.length > 0 ? Math.min(...allX) : 0;
-    const dataXmax = allX.length > 0 ? Math.max(...allX) : 0.003;
-    const dataYmin = allY.length > 0 ? Math.min(...allY) : -2.5;
-    const dataYmax = allY.length > 0 ? Math.max(...allY) : 2.5;
+    const isLogX = !!binding.log_x;
+    const isLogY = !!binding.log_y;
+
+    const positiveX = allX.filter(v => v > 0);
+    const positiveY = allY.filter(v => v > 0);
+
+    const dataXmin = isLogX
+      ? (positiveX.length > 0 ? Math.min(...positiveX) : 1e-3)
+      : (allX.length > 0 ? Math.min(...allX) : 0);
+    const dataXmax = isLogX
+      ? (positiveX.length > 0 ? Math.max(...positiveX) : 1.0)
+      : (allX.length > 0 ? Math.max(...allX) : 0.003);
+    const dataYmin = isLogY
+      ? (positiveY.length > 0 ? Math.min(...positiveY) : 1e-3)
+      : (allY.length > 0 ? Math.min(...allY) : -2.5);
+    const dataYmax = isLogY
+      ? (positiveY.length > 0 ? Math.max(...positiveY) : 1.0)
+      : (allY.length > 0 ? Math.max(...allY) : 2.5);
 
     const autoX = binding.auto_x !== false;
     const autoY = binding.auto_y !== false;
 
-    const xmin = autoX ? dataXmin : (binding.xmin !== undefined ? binding.xmin : dataXmin);
-    const xmax = autoX ? dataXmax : (binding.xmax !== undefined ? binding.xmax : dataXmax);
-    const ymin = autoY ? dataYmin : (binding.ymin !== undefined ? binding.ymin : dataYmin);
-    const ymax = autoY ? dataYmax : (binding.ymax !== undefined ? binding.ymax : dataYmax);
+    let xmin = autoX ? dataXmin : (binding.xmin !== undefined ? binding.xmin : dataXmin);
+    let xmax = autoX ? dataXmax : (binding.xmax !== undefined ? binding.xmax : dataXmax);
+    let ymin = autoY ? dataYmin : (binding.ymin !== undefined ? binding.ymin : dataYmin);
+    let ymax = autoY ? dataYmax : (binding.ymax !== undefined ? binding.ymax : dataYmax);
+
+    if (isLogX) {
+      if (xmin <= 0) xmin = 1e-12;
+      if (xmax <= xmin) xmax = xmin * 10;
+    }
+    if (isLogY) {
+      if (ymin <= 0) ymin = 1e-12;
+      if (ymax <= ymin) ymax = ymin * 10;
+    }
 
     const xSpan = (xmax - xmin) || 1e-9;
     const ySpan = (ymax - ymin) || 1e-9;
+
+    const logXmin = isLogX ? Math.log10(xmin) : 0;
+    const logXmax = isLogX ? Math.log10(xmax) : 0;
+    const logXSpan = (logXmax - logXmin) || 1e-6;
+
+    const logYmin = isLogY ? Math.log10(ymin) : 0;
+    const logYmax = isLogY ? Math.log10(ymax) : 0;
+    const logYSpan = (logYmax - logYmin) || 1e-6;
 
     const xUnit = firstTrace?.x_unit || 'с';
     const yUnit = firstTrace?.y_unit || 'В';
     const xLabel = firstTrace?.x_label || 'Время';
     const yLabel = firstTrace?.y_label || 'Напряжение';
 
-    const divX = 10;
-    const divY = 8;
-
     // Ось X и вертикальная сетка
-    for (let i = 0; i <= divX; i++) {
-      const gx = Math.round(padLeft + (plotW / divX) * i);
-      const isCenter = (i === 5);
+    if (isLogX) {
+      const startDec = Math.floor(logXmin);
+      const endDec = Math.ceil(logXmax);
+      for (let d = startDec; d <= endDec; d++) {
+        for (const m of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+          const valX = m * Math.pow(10, d);
+          if (valX < xmin || valX > xmax) continue;
+          const frac = (Math.log10(valX) - logXmin) / logXSpan;
+          const gx = Math.round(padLeft + frac * plotW);
+          const isMajor = (m === 1);
 
-      elements.push(new fabric.Line([gx, padTop, gx, padTop + plotH], {
-        stroke: isCenter ? pal.axis_line : pal.grid_minor,
-        strokeWidth: isCenter ? 1.2 : 0.7,
-        selectable: false,
-      }));
+          if (isMajor || m === 2 || m === 5) {
+            elements.push(new fabric.Line([gx, padTop, gx, padTop + plotH], {
+              stroke: isMajor ? pal.axis_line : pal.grid_minor,
+              strokeWidth: isMajor ? 1.0 : 0.6,
+              strokeDashArray: isMajor ? null : [2, 2],
+              selectable: false,
+            }));
+          }
 
-      elements.push(new fabric.Line([gx, padTop + plotH, gx, padTop + plotH + 5], {
-        stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
-      }));
+          if (isMajor) {
+            elements.push(new fabric.Line([gx, padTop + plotH, gx, padTop + plotH + 5], {
+              stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
+            }));
+            const lblXStr = formatSi(valX, xUnit, 1);
+            elements.push(new fabric.Text(lblXStr, {
+              left: gx, top: Math.round(padTop + plotH + 8),
+              fontSize: axisFontSize, originX: 'center', fill: pal.text_secondary,
+              fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
+            }));
+          }
+        }
+      }
+    } else {
+      const divX = 10;
+      for (let i = 0; i <= divX; i++) {
+        const gx = Math.round(padLeft + (plotW / divX) * i);
+        const isCenter = (i === 5);
 
-      const valX = xmin + (i / divX) * xSpan;
-      const lblXStr = i === 0 ? '0' : formatSi(valX, xUnit, 1);
-      elements.push(new fabric.Text(lblXStr, {
-        left: gx, top: Math.round(padTop + plotH + 8),
-        fontSize: axisFontSize, originX: 'center', fill: pal.text_secondary,
-        fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
-      }));
+        elements.push(new fabric.Line([gx, padTop, gx, padTop + plotH], {
+          stroke: isCenter ? pal.axis_line : pal.grid_minor,
+          strokeWidth: isCenter ? 1.2 : 0.7,
+          selectable: false,
+        }));
+
+        elements.push(new fabric.Line([gx, padTop + plotH, gx, padTop + plotH + 5], {
+          stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
+        }));
+
+        const valX = xmin + (i / divX) * xSpan;
+        const lblXStr = i === 0 ? '0' : formatSi(valX, xUnit, 1);
+        elements.push(new fabric.Text(lblXStr, {
+          left: gx, top: Math.round(padTop + plotH + 8),
+          fontSize: axisFontSize, originX: 'center', fill: pal.text_secondary,
+          fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
+        }));
+      }
     }
 
     // Ось Y и горизонтальная сетка
-    for (let j = 0; j <= divY; j++) {
-      const gy = Math.round(padTop + (plotH / divY) * j);
-      const isCenter = (j === 4);
+    if (isLogY) {
+      const startDec = Math.floor(logYmin);
+      const endDec = Math.ceil(logYmax);
+      for (let d = startDec; d <= endDec; d++) {
+        for (const m of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+          const valY = m * Math.pow(10, d);
+          if (valY < ymin || valY > ymax) continue;
+          const frac = (Math.log10(valY) - logYmin) / logYSpan;
+          const gy = Math.round(padTop + plotH - frac * plotH);
+          const isMajor = (m === 1);
 
-      elements.push(new fabric.Line([padLeft, gy, padLeft + plotW, gy], {
-        stroke: isCenter ? pal.axis_line : pal.grid_minor,
-        strokeWidth: isCenter ? 1.2 : 0.7,
-        selectable: false,
-      }));
+          if (isMajor || m === 2 || m === 5) {
+            elements.push(new fabric.Line([padLeft, gy, padLeft + plotW, gy], {
+              stroke: isMajor ? pal.axis_line : pal.grid_minor,
+              strokeWidth: isMajor ? 1.0 : 0.6,
+              strokeDashArray: isMajor ? null : [2, 2],
+              selectable: false,
+            }));
+          }
 
-      elements.push(new fabric.Line([padLeft - 5, gy, padLeft, gy], {
-        stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
-      }));
+          if (isMajor) {
+            elements.push(new fabric.Line([padLeft - 5, gy, padLeft, gy], {
+              stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
+            }));
+            const lblYStr = formatSi(valY, yUnit, 1);
+            elements.push(new fabric.Text(lblYStr, {
+              left: Math.round(padLeft - 8), top: gy,
+              fontSize: axisFontSize, originX: 'right', originY: 'center', fill: pal.text_secondary,
+              fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
+            }));
+          }
+        }
+      }
+    } else {
+      const divY = 8;
+      for (let j = 0; j <= divY; j++) {
+        const gy = Math.round(padTop + (plotH / divY) * j);
+        const isCenter = (j === 4);
 
-      const valY = ymax - (j / divY) * ySpan;
-      const lblYStr = formatSi(valY, yUnit, 1);
-      elements.push(new fabric.Text(lblYStr, {
-        left: Math.round(padLeft - 8), top: gy,
-        fontSize: axisFontSize, originX: 'right', originY: 'center', fill: pal.text_secondary,
-        fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
-      }));
+        elements.push(new fabric.Line([padLeft, gy, padLeft + plotW, gy], {
+          stroke: isCenter ? pal.axis_line : pal.grid_minor,
+          strokeWidth: isCenter ? 1.2 : 0.7,
+          selectable: false,
+        }));
+
+        elements.push(new fabric.Line([padLeft - 5, gy, padLeft, gy], {
+          stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
+        }));
+
+        const valY = ymax - (j / divY) * ySpan;
+        const lblYStr = formatSi(valY, yUnit, 1);
+        elements.push(new fabric.Text(lblYStr, {
+          left: Math.round(padLeft - 8), top: gy,
+          fontSize: axisFontSize, originX: 'right', originY: 'center', fill: pal.text_secondary,
+          fontFamily: fontFamily, fontWeight: axisFontWeight, selectable: false
+        }));
+      }
     }
 
     const axisNameFontSize = Math.max(12, Math.round(axisFontSize * 1.05));
@@ -968,8 +1656,18 @@
       const step = Math.max(1, Math.floor(xArr.length / 500));
 
       for (let i = 0; i < xArr.length; i += step) {
-        const px = padLeft + ((xArr[i] - xmin) / xSpan) * plotW;
-        const py = padTop + plotH - ((yArr[i] - ymin) / ySpan) * plotH;
+        const curX = xArr[i];
+        const curY = yArr[i];
+        if (isLogX && curX <= 0) continue;
+        if (isLogY && curY <= 0) continue;
+
+        const px = isLogX
+          ? padLeft + ((Math.log10(curX) - logXmin) / logXSpan) * plotW
+          : padLeft + ((curX - xmin) / xSpan) * plotW;
+        const py = isLogY
+          ? padTop + plotH - ((Math.log10(curY) - logYmin) / logYSpan) * plotH
+          : padTop + plotH - ((curY - ymin) / ySpan) * plotH;
+
         if (px >= padLeft && px <= padLeft + plotW && py >= padTop && py <= padTop + plotH) {
           pts.push({ x: px, y: py });
         }
@@ -1000,6 +1698,9 @@
 
     group._currentLimits = {
       xmin, xmax, ymin, ymax, xSpan, ySpan,
+      isLogX, isLogY,
+      logXmin, logXmax, logXSpan,
+      logYmin, logYmax, logYSpan,
       padLeft, padTop, plotW, plotH, xUnit, yUnit
     };
 
@@ -1024,26 +1725,48 @@
     state.plotCursors[plotId] = {};
 
     if (mode === 'X' || mode === 'XY') {
-      const x1Val = cCfg.x1 !== undefined ? cCfg.x1 : lim.xmin + 0.25 * lim.xSpan;
-      const x2Val = cCfg.x2 !== undefined ? cCfg.x2 : lim.xmin + 0.75 * lim.xSpan;
+      const x1Val = cCfg.x1 !== undefined
+        ? cCfg.x1
+        : (lim.isLogX ? Math.pow(10, lim.logXmin + 0.25 * lim.logXSpan) : lim.xmin + 0.25 * lim.xSpan);
+      const x2Val = cCfg.x2 !== undefined
+        ? cCfg.x2
+        : (lim.isLogX ? Math.pow(10, lim.logXmin + 0.75 * lim.logXSpan) : lim.xmin + 0.75 * lim.xSpan);
       cCfg.x1 = x1Val;
       cCfg.x2 = x2Val;
 
-      const x1Px = Math.round(plotAbsLeft + ((x1Val - lim.xmin) / lim.xSpan) * lim.plotW);
-      const x2Px = Math.round(plotAbsLeft + ((x2Val - lim.xmin) / lim.xSpan) * lim.plotW);
+      const x1Frac = lim.isLogX
+        ? ((Math.log10(Math.max(1e-12, x1Val)) - lim.logXmin) / lim.logXSpan)
+        : ((x1Val - lim.xmin) / lim.xSpan);
+      const x2Frac = lim.isLogX
+        ? ((Math.log10(Math.max(1e-12, x2Val)) - lim.logXmin) / lim.logXSpan)
+        : ((x2Val - lim.xmin) / lim.xSpan);
+
+      const x1Px = Math.round(plotAbsLeft + x1Frac * lim.plotW);
+      const x2Px = Math.round(plotAbsLeft + x2Frac * lim.plotW);
 
       state.plotCursors[plotId].x1 = createSingleXCursor(plotId, 'x1', x1Px, plotAbsTop, lim.plotH, '#00FFFF', 'X1');
       state.plotCursors[plotId].x2 = createSingleXCursor(plotId, 'x2', x2Px, plotAbsTop, lim.plotH, '#00FFFF', 'X2');
     }
 
     if (mode === 'Y' || mode === 'XY') {
-      const y1Val = cCfg.y1 !== undefined ? cCfg.y1 : lim.ymin + 0.35 * lim.ySpan;
-      const y2Val = cCfg.y2 !== undefined ? cCfg.y2 : lim.ymin + 0.65 * lim.ySpan;
+      const y1Val = cCfg.y1 !== undefined
+        ? cCfg.y1
+        : (lim.isLogY ? Math.pow(10, lim.logYmin + 0.35 * lim.logYSpan) : lim.ymin + 0.35 * lim.ySpan);
+      const y2Val = cCfg.y2 !== undefined
+        ? cCfg.y2
+        : (lim.isLogY ? Math.pow(10, lim.logYmin + 0.65 * lim.logYSpan) : lim.ymin + 0.65 * lim.ySpan);
       cCfg.y1 = y1Val;
       cCfg.y2 = y2Val;
 
-      const y1Px = Math.round(plotAbsTop + lim.plotH - ((y1Val - lim.ymin) / lim.ySpan) * lim.plotH);
-      const y2Px = Math.round(plotAbsTop + lim.plotH - ((y2Val - lim.ymin) / lim.ySpan) * lim.plotH);
+      const y1Frac = lim.isLogY
+        ? ((Math.log10(Math.max(1e-12, y1Val)) - lim.logYmin) / lim.logYSpan)
+        : ((y1Val - lim.ymin) / lim.ySpan);
+      const y2Frac = lim.isLogY
+        ? ((Math.log10(Math.max(1e-12, y2Val)) - lim.logYmin) / lim.logYSpan)
+        : ((y2Val - lim.ymin) / lim.ySpan);
+
+      const y1Px = Math.round(plotAbsTop + lim.plotH - y1Frac * lim.plotH);
+      const y2Px = Math.round(plotAbsTop + lim.plotH - y2Frac * lim.plotH);
 
       state.plotCursors[plotId].y1 = createSingleYCursor(plotId, 'y1', plotAbsLeft, y1Px, lim.plotW, '#FF00FF', 'Y1');
       state.plotCursors[plotId].y2 = createSingleYCursor(plotId, 'y2', plotAbsLeft, y2Px, lim.plotW, '#FF00FF', 'Y2');
@@ -1266,6 +1989,10 @@
 
   // ── ИНСПЕКТОР СВОЙСТВ (SIDEBAR) ───────────────────────────────────────────
   function onObjectSelected(e) {
+    if (e.target) {
+      e.target._prevLeft = e.target.left;
+      e.target._prevTop = e.target.top;
+    }
     const selected = e.selected ? e.selected[0] : null;
     if (selected?.isPlotCursor) {
       const plotObj = state.canvas.getObjects().find(o => o.widgetId === selected.targetPlotId);
@@ -1281,6 +2008,11 @@
 
   function onSelectionCleared() {
     state.selectedObject = null;
+    const lockBtn = document.getElementById('btnLockWidget');
+    if (lockBtn) {
+      lockBtn.textContent = '🔓';
+      lockBtn.classList.remove('active');
+    }
     showCanvasPropsPanel();
   }
 
@@ -1309,6 +2041,15 @@
     document.getElementById('propWidgetY').value = Math.round(obj.top);
     document.getElementById('propWidgetW').value = Math.round(obj.width * (obj.scaleX || 1));
     document.getElementById('propWidgetH').value = Math.round(obj.height * (obj.scaleY || 1));
+
+    const isLocked = !!cfg.locked;
+    const lockChk = document.getElementById('propWidgetLocked');
+    if (lockChk) lockChk.checked = isLocked;
+    const lockBtn = document.getElementById('btnLockWidget');
+    if (lockBtn) {
+      lockBtn.textContent = isLocked ? '🔒' : '🔓';
+      lockBtn.classList.toggle('active', isLocked);
+    }
 
     document.querySelectorAll('.widget-subprops').forEach(p => p.style.display = 'none');
 
@@ -1340,7 +2081,7 @@
       document.getElementById('propPlotTitleFontSize').value = cfg.style?.title_font_size || 18;
       document.getElementById('propPlotFontFamily').value = cfg.style?.font_family || 'Segoe UI';
       document.getElementById('propPlotAxisBold').checked = cfg.style?.axis_bold !== false;
-      const titleAlign = cfg.style?.title_align || 'left';
+      const titleAlign = cfg.style?.title_align || 'center';
       document.querySelectorAll('#plotTitleAlignGroup .btn-seg').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-align') === titleAlign);
       });
@@ -1525,6 +2266,11 @@
     const xmaxIn = document.getElementById('plotXmax');
     const yminIn = document.getElementById('plotYmin');
     const ymaxIn = document.getElementById('plotYmax');
+    const logXChk = document.getElementById('plotLogX');
+    const logYChk = document.getElementById('plotLogY');
+
+    if (logXChk) logXChk.checked = !!cfg.binding?.log_x;
+    if (logYChk) logYChk.checked = !!cfg.binding?.log_y;
 
     const isAuto = cfg.binding?.auto_x !== false && cfg.binding?.auto_y !== false;
     autoChk.checked = isAuto;
@@ -1635,6 +2381,7 @@
         widget_id: wId, widget_type: 'plot',
         title: 'ОСЦИЛЛОГРАММА СИГНАЛА',
         rect: [80, 80, 840, 520], z_order: state.template.widgets.length + 1,
+        style: { title_align: 'center', title_font_size: 18 },
         binding: {
           trace_ids: allTraces.slice(0, 2),
           auto_x: true, auto_y: true,
@@ -1677,7 +2424,7 @@
         }
         state.canvas.remove(obj);
       });
-      state.canvas.discardActiveGroup();
+      state.canvas.discardActiveObject();
     } else if (active.widgetId) {
       if (active.widgetType === 'plot') removePlotCursors(active.widgetId);
       state.template.widgets = state.template.widgets.filter(w => w.widget_id !== active.widgetId);
@@ -1698,34 +2445,81 @@
     });
   }
 
-  // ── ГОРЯЧИЕ КЛАВИШИ ────────────────────────────────────────────────────────
+  // ── ГОРЯЧИЕ КЛАВИШИ (С ПОДДЕРЖКОЙ ЛЮБОЙ РАСКЛАДКИ ЧЕРЕЗ e.code) ───────────
   function setupKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
       const targetTag = e.target.tagName.toLowerCase();
       const isInput = targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select';
 
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
-        e.preventDefault();
-        if (e.shiftKey) redo(); else undo();
+      // 1. Панорамирование по удержанию Пробела (Space + Drag)
+      if (e.code === 'Space' && !isInput && !state.isSpacePressed) {
+        state.isSpacePressed = true;
+        document.getElementById('canvasViewport')?.classList.add('pan-ready');
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || e.key === 'Y')) {
-        e.preventDefault();
-        redo();
+
+      // 2. Закрытие контекстного меню по Escape
+      if (e.key === 'Escape') {
+        hideContextMenu();
         return;
+      }
+
+      // 3. Комбинации с Ctrl / Cmd
+      if (e.ctrlKey || e.metaKey) {
+        // Отмена (Ctrl+Z) и Повтор (Ctrl+Y / Ctrl+Shift+Z)
+        if (e.code === 'KeyZ' || e.key === 'z' || e.key === 'Z' || e.key === 'я' || e.key === 'Я') {
+          e.preventDefault();
+          if (e.shiftKey) redo(); else undo();
+          return;
+        }
+        if (e.code === 'KeyY' || e.key === 'y' || e.key === 'Y' || e.key === 'н' || e.key === 'Н') {
+          e.preventDefault();
+          redo();
+          return;
+        }
+
+        if (!isInput) {
+          // Копировать (Ctrl+C)
+          if (e.code === 'KeyC' || e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') {
+            e.preventDefault();
+            copySelected();
+            return;
+          }
+          // Вставить (Ctrl+V)
+          if (e.code === 'KeyV' || e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М') {
+            e.preventDefault();
+            paste();
+            return;
+          }
+          // Дублировать (Ctrl+D)
+          if (e.code === 'KeyD' || e.key === 'd' || e.key === 'D' || e.key === 'в' || e.key === 'В') {
+            e.preventDefault();
+            duplicateSelected();
+            return;
+          }
+          // Переключить сетку (Ctrl+')
+          if (e.code === 'Quote' || e.key === '\'' || e.key === 'э' || e.key === 'Э') {
+            e.preventDefault();
+            toggleGridDisplay();
+            return;
+          }
+        }
       }
 
       if (isInput) return;
 
+      // 4. Удаление выбранного виджета (Delete / Backspace)
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         deleteSelectedWidget();
         return;
       }
 
+      // 5. Точное перемещение стрелками клавиатуры
       const active = state.canvas.getActiveObject();
       if (active && !active.isPlotCursor) {
-        const step = e.shiftKey ? 10 : 1;
+        if (active.widgetConfig?.locked) return;
+        const step = e.shiftKey ? (state.gridSnap ? state.gridSize : 10) : 1;
         if (e.key === 'ArrowLeft') { active.left -= step; e.preventDefault(); }
         else if (e.key === 'ArrowRight') { active.left += step; e.preventDefault(); }
         else if (e.key === 'ArrowUp') { active.top -= step; e.preventDefault(); }
@@ -1734,8 +2528,20 @@
 
         active.setCoords();
         state.canvas.requestRenderAll();
-        syncObjectToTemplate(active);
-        updateInspectorFromSelectedObject(active);
+        if (active.type !== 'activeSelection') {
+          syncObjectToTemplate(active);
+          updateInspectorFromSelectedObject(active);
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') {
+        state.isSpacePressed = false;
+        document.getElementById('canvasViewport')?.classList.remove('pan-ready');
+        if (state.isPanning) {
+          stopPanning();
+        }
       }
     });
   }
@@ -1783,10 +2589,103 @@
     document.getElementById('btnAddCursorInfo').addEventListener('click', () => addWidget('cursor_info'));
 
     // Undo / Redo / Delete
-    document.getElementById('btnUndo').addEventListener('click', undo);
-    document.getElementById('btnRedo').addEventListener('click', redo);
-    document.getElementById('btnDeleteWidget').addEventListener('click', deleteSelectedWidget);
-    document.getElementById('btnDeleteSelectedWidget').addEventListener('click', deleteSelectedWidget);
+    document.getElementById('btnUndo')?.addEventListener('click', undo);
+    document.getElementById('btnRedo')?.addEventListener('click', redo);
+    document.getElementById('btnDeleteWidget')?.addEventListener('click', deleteSelectedWidget);
+    document.getElementById('btnDeleteSelectedWidget')?.addEventListener('click', deleteSelectedWidget);
+
+    // Буфер обмена (Копировать / Вставить / Дублировать)
+    document.getElementById('btnCopyWidget')?.addEventListener('click', copySelected);
+    document.getElementById('btnPasteWidget')?.addEventListener('click', paste);
+    document.getElementById('btnDuplicateWidget')?.addEventListener('click', duplicateSelected);
+
+    // Блокировка виджета (Lock)
+    document.getElementById('btnLockWidget')?.addEventListener('click', () => toggleLockSelectedWidget());
+    document.getElementById('propWidgetLocked')?.addEventListener('change', (e) => toggleLockSelectedWidget(e.target.checked));
+
+    // Сетка и привязка к сетке
+    document.getElementById('btnToggleGrid')?.addEventListener('click', () => toggleGridDisplay());
+    document.getElementById('btnToggleSnap')?.addEventListener('click', () => toggleGridSnap());
+    document.getElementById('canvasGridSnap')?.addEventListener('change', (e) => {
+      state.gridSnap = e.target.checked;
+      document.getElementById('btnToggleSnap')?.classList.toggle('active', state.gridSnap);
+      showStatus(`Привязка к сетке: ${state.gridSnap ? 'ВКЛ' : 'ВЫКЛ'}`);
+    });
+    document.getElementById('canvasGridSize')?.addEventListener('change', (e) => {
+      const sz = parseInt(e.target.value) || 20;
+      state.gridSize = Math.max(5, Math.min(100, sz));
+      updateGridDisplay();
+      showStatus(`Шаг сетки: ${state.gridSize} px`);
+    });
+
+    // Инструменты выравнивания (Тулбар и Инспектор свойств)
+    const alignBindings = [
+      { id: 'btnAlignLeft', type: 'left' },
+      { id: 'btnAlignCenterH', type: 'centerH' },
+      { id: 'btnAlignRight', type: 'right' },
+      { id: 'btnAlignTop', type: 'top' },
+      { id: 'btnAlignCenterV', type: 'centerV' },
+      { id: 'btnAlignBottom', type: 'bottom' },
+      { id: 'btnInspAlignLeft', type: 'left' },
+      { id: 'btnInspAlignCenterH', type: 'centerH' },
+      { id: 'btnInspAlignRight', type: 'right' },
+      { id: 'btnInspAlignTop', type: 'top' },
+      { id: 'btnInspAlignCenterV', type: 'centerV' },
+      { id: 'btnInspAlignBottom', type: 'bottom' },
+    ];
+    alignBindings.forEach(({ id, type }) => {
+      document.getElementById(id)?.addEventListener('click', () => alignSelectedWidget(type));
+    });
+
+    // Контекстное меню по правому клику
+    document.getElementById('ctxCopy')?.addEventListener('click', () => { hideContextMenu(); copySelected(); });
+    document.getElementById('ctxPaste')?.addEventListener('click', () => { hideContextMenu(); paste(); });
+    document.getElementById('ctxDuplicate')?.addEventListener('click', () => { hideContextMenu(); duplicateSelected(); });
+    document.getElementById('ctxLock')?.addEventListener('click', () => { hideContextMenu(); toggleLockSelectedWidget(); });
+    document.getElementById('ctxBringForward')?.addEventListener('click', () => {
+      hideContextMenu();
+      const active = state.canvas.getActiveObject();
+      if (active && active.widgetId) {
+        active.bringToFront();
+        recalcZOrders();
+        state.canvas.requestRenderAll();
+        saveUndoState();
+        showStatus('Виджет перемещен на передний план');
+      }
+    });
+    document.getElementById('ctxSendBackward')?.addEventListener('click', () => {
+      hideContextMenu();
+      const active = state.canvas.getActiveObject();
+      if (active && active.widgetId) {
+        active.sendToBack();
+        recalcZOrders();
+        state.canvas.requestRenderAll();
+        saveUndoState();
+        showStatus('Виджет перемещен на задний план');
+      }
+    });
+    document.getElementById('ctxAlignLeft')?.addEventListener('click', () => { hideContextMenu(); alignSelectedWidget('left'); });
+    document.getElementById('ctxAlignCenterH')?.addEventListener('click', () => { hideContextMenu(); alignSelectedWidget('centerH'); });
+    document.getElementById('ctxAlignRight')?.addEventListener('click', () => { hideContextMenu(); alignSelectedWidget('right'); });
+    document.getElementById('ctxAlignTop')?.addEventListener('click', () => { hideContextMenu(); alignSelectedWidget('top'); });
+    document.getElementById('ctxAlignCenterV')?.addEventListener('click', () => { hideContextMenu(); alignSelectedWidget('centerV'); });
+    document.getElementById('ctxAlignBottom')?.addEventListener('click', () => { hideContextMenu(); alignSelectedWidget('bottom'); });
+    document.getElementById('ctxCenter')?.addEventListener('click', () => {
+      hideContextMenu();
+      alignSelectedWidget('centerH');
+      alignSelectedWidget('centerV');
+    });
+    document.getElementById('ctxDelete')?.addEventListener('click', () => { hideContextMenu(); deleteSelectedWidget(); });
+
+    // Закрытие контекстного меню при клике на любой пункт или в любой области окна
+    document.getElementById('contextMenu')?.addEventListener('click', hideContextMenu);
+    document.addEventListener('pointerdown', (e) => {
+      const menu = document.getElementById('contextMenu');
+      if (menu && menu.style.display !== 'none' && !e.target.closest('#contextMenu')) {
+        hideContextMenu();
+      }
+    }, { capture: true });
+    window.addEventListener('blur', hideContextMenu);
 
     // Кнопки Z-индекса (На передний / На задний план)
     document.getElementById('btnBringForward').addEventListener('click', () => {
@@ -2021,6 +2920,30 @@
     ['plotXmin', 'plotXmax', 'plotYmin', 'plotYmax'].forEach(id => {
       document.getElementById(id).addEventListener('change', onLimitInput);
     });
+
+    const plotLogX = document.getElementById('plotLogX');
+    if (plotLogX) {
+      plotLogX.addEventListener('change', (e) => {
+        const active = state.canvas.getActiveObject();
+        if (!active || active.widgetType !== 'plot') return;
+        active.widgetConfig.binding = active.widgetConfig.binding || {};
+        active.widgetConfig.binding.log_x = e.target.checked;
+        refreshWidget(active.widgetId, true);
+        saveUndoState();
+      });
+    }
+
+    const plotLogY = document.getElementById('plotLogY');
+    if (plotLogY) {
+      plotLogY.addEventListener('change', (e) => {
+        const active = state.canvas.getActiveObject();
+        if (!active || active.widgetType !== 'plot') return;
+        active.widgetConfig.binding = active.widgetConfig.binding || {};
+        active.widgetConfig.binding.log_y = e.target.checked;
+        refreshWidget(active.widgetId, true);
+        saveUndoState();
+      });
+    }
 
     // Ввод формулы KaTeX
     document.getElementById('propMathFormula').addEventListener('input', (e) => {

@@ -150,6 +150,7 @@ class TestExportStudioDTO(unittest.TestCase):
             widget_id="w_plot_ch1",
             widget_type=WidgetType.PLOT,
             rect=(50, 100, 1200, 600),
+            locked=True,
             binding={"trace_id": "ch1", "show_grid": True}
         ))
 
@@ -181,6 +182,7 @@ class TestExportStudioDTO(unittest.TestCase):
         w_plot = restored_tpl.find_widget("w_plot_ch1")
         self.assertIsNotNone(w_plot)
         self.assertEqual(w_plot.widget_type, WidgetType.PLOT)
+        self.assertTrue(w_plot.locked)
         self.assertEqual(w_plot.binding["trace_id"], "ch1")
 
 

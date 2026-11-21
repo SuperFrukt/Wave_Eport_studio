@@ -39,7 +39,7 @@ def create_standard_scope_preset() -> LayoutTemplate:
         rect=(30, 95, 1340, 955),
         z_order=2,
         title="ОСЦИЛЛОГРАММА (ВРЕМЕННАЯ ОБЛАСТЬ)",
-        style={"show_card": True},
+        style={"show_card": True, "title_align": "center", "title_font_size": 18},
         binding={
             "trace_ids": ["ch1", "ch2"],
             "show_grid": True,
@@ -123,7 +123,7 @@ def create_scope_and_spectrum_preset() -> LayoutTemplate:
         rect=(30, 95, 1340, 470),
         z_order=2,
         title="ВРЕМЕННАЯ ФОРМА СИГНАЛА V(t)",
-        style={"show_card": True},
+        style={"show_card": True, "title_align": "center", "title_font_size": 18},
         binding={"trace_ids": ["ch1"], "show_grid": True, "show_cursors": True, "show_legend": True}
     ))
 
@@ -134,7 +134,7 @@ def create_scope_and_spectrum_preset() -> LayoutTemplate:
         rect=(30, 580, 1340, 470),
         z_order=3,
         title="СПЕКТР ЧАСТОТ A(f) [БПФ]",
-        style={"show_card": True},
+        style={"show_card": True, "title_align": "center", "title_font_size": 18},
         binding={"trace_ids": ["fft_ch1"], "show_grid": True, "show_cursors": True, "log_x": True, "show_legend": True}
     ))
 
@@ -202,7 +202,7 @@ def create_gost_print_preset() -> LayoutTemplate:
         rect=(30, 105, 1300, 760),
         z_order=2,
         title="Рисунок 1 — Осциллограмма испытуемого сигнала",
-        style={"show_card": True, "border_color": "#333333"},
+        style={"show_card": True, "border_color": "#333333", "title_align": "center", "title_font_size": 18},
         binding={"trace_ids": ["ch1"], "show_grid": True, "show_cursors": True, "show_legend": True}
     ))
 

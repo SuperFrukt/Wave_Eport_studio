@@ -192,6 +192,16 @@ class TestStudioRenderer(unittest.TestCase):
         img = self.renderer.render(self.snapshot, preset)
         self.assertIsInstance(img, Image.Image)
 
+    def test_render_plot_log_scale(self):
+        """Проверка рендеринга графика с логарифмической шкалой log_x и log_y."""
+        preset = create_standard_scope_preset()
+        plot_w = next(w for w in preset.widgets if w.widget_type == WidgetType.PLOT)
+        plot_w.binding["log_x"] = True
+        plot_w.binding["log_y"] = True
+        img = self.renderer.render(self.snapshot, preset)
+        self.assertIsInstance(img, Image.Image)
+        self.assertEqual(img.size, (1920, 1080))
+
 
 if __name__ == "__main__":
     unittest.main()
