@@ -38,59 +38,135 @@
 
   // ── ИНЖЕНЕРНЫЙ ПАРСЕР ЧИСЕЛ С ПРИСТАВКАМИ И ИСПРАВЛЕНИЕМ РАСКЛАДКИ ────────
   /**
+   * Умный парсер числовых величин с СИ-приставками (parseSIValue):
    * Принимает строку с числом и инженерной приставкой:
-   * '1,5мс', '1.5ms', '1.5ь', '500мкс', '500us', '10к', '10r', '2,2В', '-1.5в', '0,001'
+   * '1,5мс', '1.5ms', '1.5ь', '500мкс', '500us', '10к', '10r', '10л', '10М', '10M', '10г', '10g', '2,2В', '-1.5в', '0,001'
    * Распознает точку и запятую, русские и английские буквы, а также опечатки раскладки клавиатуры.
+   * Приоритет отдается законной приставке на активной раскладке:
+   * например, 'г' / 'Г' -> Гига (10^9), а не опечатка 'u' (микро).
    */
-  function parseEngineeringNumber(str) {
+  function parseSIValue(str) {
     if (str === null || str === undefined) return null;
-    let s = String(str).trim().replace(',', '.').toLowerCase();
+    let s = String(str).trim().replace(',', '.');
     if (!s) return null;
 
     // Извлекаем мантиссу числа и буквенный суффикс
-    const m = s.match(/^([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?)(.*)$/);
+    const m = s.match(/^([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?)(.*)$/i);
     if (!m) return null;
 
     const num = parseFloat(m[1]);
     if (isNaN(num)) return null;
 
-    let suffix = m[2].trim();
-    if (!suffix) return num;
+    const rawSuffix = m[2].trim();
+    if (!rawSuffix) return num;
 
-    let mult = 1.0;
+    const lowSuffix = rawSuffix.toLowerCase();
 
-    // 1. Нано (н, n, нс, ns, y)
-    if (suffix.startsWith('нс') || suffix.startsWith('ns') || suffix.startsWith('y') || suffix === 'н' || suffix === 'n') {
-      mult = 1e-9;
-    }
-    // 2. Микро (мк, u, µ, us, мкс)
-    else if (suffix.startsWith('мк') || suffix.startsWith('us') || suffix.startsWith('мкс') || suffix.startsWith('µ') || suffix === 'u') {
-      mult = 1e-6;
-    }
-    // 3. Милли (мс, ms, ьс, m, ь, v, мв, mv):
-    // Русская клавиша 'ь' соответствует клавише 'm' на клавиатуре!
-    else if (suffix.startsWith('мс') || suffix.startsWith('ms') || suffix.startsWith('ьс') || suffix === 'ь' || suffix === 'm' || suffix.startsWith('мв') || suffix.startsWith('mv')) {
-      mult = 1e-3;
-    }
-    // 4. Мега (мгц, mhz, meg)
-    else if (suffix.startsWith('мгц') || suffix.startsWith('mhz') || suffix.startsWith('meg')) {
-      mult = 1e6;
-    }
-    // 5. Кило (к, k, r, кгц, khz, кв, kv):
-    // Английская клавиша 'r' соответствует русской 'к'!
-    else if (suffix.startsWith('к') || suffix.startsWith('k') || suffix.startsWith('r')) {
-      mult = 1e3;
-    }
-    // 6. Гига (г, g, ггц, ghz)
-    else if (suffix.startsWith('ггц') || suffix.startsWith('ghz') || suffix === 'г' || suffix === 'g') {
-      mult = 1e9;
-    }
-    // 7. Пико (п, p, пс, ps)
-    else if (suffix.startsWith('пс') || suffix.startsWith('ps') || suffix === 'п' || suffix === 'p') {
-      mult = 1e-12;
+    // 1. Гига (10^9): русские 'г'/'Г', 'ггц', 'гв' имеют строгий приоритет перед 'u' (микро)!
+    if (
+      lowSuffix === 'г' || lowSuffix === 'g' ||
+      lowSuffix.startsWith('ггц') || lowSuffix.startsWith('ghz') ||
+      lowSuffix.startsWith('гв') || lowSuffix.startsWith('gv') ||
+      lowSuffix.startsWith('га') || lowSuffix.startsWith('ga') ||
+      lowSuffix.startsWith('гом') || lowSuffix.startsWith('gohm')
+    ) {
+      return num * 1e9;
     }
 
-    return num * mult;
+    // 2. Мега (10^6): заглавная 'М'/'M', суффиксы 'мгц', 'mhz', 'meg', 'мег', Shift+Ь
+    if (
+      lowSuffix.startsWith('мгц') || lowSuffix.startsWith('mhz') ||
+      lowSuffix.startsWith('meg') || lowSuffix.startsWith('мег') ||
+      rawSuffix.startsWith('М') || rawSuffix.startsWith('M') ||
+      rawSuffix === 'Ь'
+    ) {
+      return num * 1e6;
+    }
+
+    // 3. Кило (10^3): 'к'/'k', 'r' (опечатка 'к' на en), 'л' (опечатка 'k' на ru)
+    if (
+      lowSuffix === 'к' || lowSuffix === 'k' || lowSuffix === 'r' || lowSuffix === 'л' ||
+      lowSuffix.startsWith('кгц') || lowSuffix.startsWith('khz') ||
+      lowSuffix.startsWith('кв') || lowSuffix.startsWith('kv') ||
+      lowSuffix.startsWith('ка') || lowSuffix.startsWith('ka') ||
+      lowSuffix.startsWith('ком') || lowSuffix.startsWith('kohm') ||
+      lowSuffix.startsWith('кб') || lowSuffix.startsWith('kb') ||
+      lowSuffix.startsWith('ks') || lowSuffix.startsWith('кс')
+    ) {
+      return num * 1e3;
+    }
+
+    // 4. Микро (10^-6): 'мк', 'u', 'µ', 'мкс', 'us', 'мкв', 'uv', 'vr' (опечатка 'мк' на en)
+    if (
+      lowSuffix === 'мк' || lowSuffix === 'u' || lowSuffix === 'µ' || lowSuffix === 'vr' ||
+      lowSuffix.startsWith('мк') || lowSuffix.startsWith('us') ||
+      lowSuffix.startsWith('uv') || lowSuffix.startsWith('ua') ||
+      lowSuffix.startsWith('uf') || lowSuffix.startsWith('uh') ||
+      lowSuffix.startsWith('µ') || lowSuffix.startsWith('vr')
+    ) {
+      return num * 1e-6;
+    }
+
+    // 5. Милли (10^-3): строчная 'м'/'m', 'мс', 'ms', 'мв', 'mv', 'ь'/'ьс' (опечатка клавиши 'm' на ru)
+    if (
+      lowSuffix === 'м' || lowSuffix === 'm' || lowSuffix === 'ь' ||
+      lowSuffix.startsWith('мс') || lowSuffix.startsWith('ms') || lowSuffix.startsWith('ьс') ||
+      lowSuffix.startsWith('мв') || lowSuffix.startsWith('mv') ||
+      lowSuffix.startsWith('ма') || lowSuffix.startsWith('ma') ||
+      lowSuffix.startsWith('мф') || lowSuffix.startsWith('mf') ||
+      lowSuffix.startsWith('мгн') || lowSuffix.startsWith('mh')
+    ) {
+      return num * 1e-3;
+    }
+
+    // 6. Нано (10^-9): 'н'/'n', 'нс', 'ns', 'y' (опечатка 'н' на en), 'тс' (опечатка 'ns' на ru)
+    if (
+      lowSuffix === 'н' || lowSuffix === 'n' || lowSuffix === 'y' ||
+      lowSuffix.startsWith('нс') || lowSuffix.startsWith('ns') ||
+      lowSuffix.startsWith('y') || lowSuffix.startsWith('тс') ||
+      lowSuffix.startsWith('нв') || lowSuffix.startsWith('nv') ||
+      lowSuffix.startsWith('нф') || lowSuffix.startsWith('nf') ||
+      lowSuffix.startsWith('на') || lowSuffix.startsWith('na') ||
+      lowSuffix.startsWith('нгн') || lowSuffix.startsWith('nh')
+    ) {
+      return num * 1e-9;
+    }
+
+    // 7. Пико (10^-12): 'п'/'p', 'пс', 'ps', 'зс' (опечатка 'ps' на ru), 'пв', 'pv'
+    if (
+      lowSuffix === 'п' || lowSuffix === 'p' || lowSuffix === 'з' ||
+      lowSuffix.startsWith('пс') || lowSuffix.startsWith('ps') || lowSuffix.startsWith('зс') ||
+      lowSuffix.startsWith('пв') || lowSuffix.startsWith('pv') ||
+      lowSuffix.startsWith('пф') || lowSuffix.startsWith('pf') ||
+      lowSuffix.startsWith('пгн') || lowSuffix.startsWith('ph')
+    ) {
+      return num * 1e-12;
+    }
+
+    // 8. Тера (10^12): 'тгц', 'thz', 'тв', 'tv', 't', 'т'
+    if (
+      lowSuffix.startsWith('тгц') || lowSuffix.startsWith('thz') ||
+      lowSuffix.startsWith('тв') || lowSuffix.startsWith('tv') ||
+      rawSuffix === 'Т' || rawSuffix === 'T'
+    ) {
+      return num * 1e12;
+    }
+
+    // 9. Базовые физические единицы без приставки (множитель 1.0)
+    if (
+      ['с', 's', 'sec', 'сек', 'в', 'v', 'volt', 'вольт', 'гц', 'hz', 'а', 'a', 'ом', 'ohm', 'ф', 'f'].includes(lowSuffix)
+    ) {
+      return num * 1.0;
+    }
+
+    return num;
+  }
+
+  // Синоним для обратной совместимости и глобальный доступ
+  const parseEngineeringNumber = parseSIValue;
+  if (typeof window !== 'undefined') {
+    window.parseSIValue = parseSIValue;
+    window.parseEngineeringNumber = parseSIValue;
   }
 
   // ── ВСПОМОГАТЕЛЬНЫЕ ФОРМАТТЕРЫ СИ ──────────────────────────────────────────
@@ -121,6 +197,88 @@
       return `${(value * 1e12).toFixed(decimals)} ${u}`.trim();
     }
     return `${value.toExponential(decimals)} ${unit}`.trim();
+  }
+
+  // Автоматический расчет шкалы оси Y: +10% запаса и круглый целый шаг
+  function calculateAutoYLimits(dataYmin, dataYmax, marginPercent = 0.10, targetDivs = 6) {
+    let minVal = Number(dataYmin);
+    let maxVal = Number(dataYmax);
+
+    if (!isFinite(minVal) || !isFinite(maxVal)) {
+      return { ymin: -1, ymax: 1, step: 1 };
+    }
+
+    if (minVal > maxVal) {
+      const tmp = minVal; minVal = maxVal; maxVal = tmp;
+    }
+
+    if (minVal === maxVal) {
+      if (minVal === 0) return { ymin: -1, ymax: 1, step: 1 };
+      const delta = Math.abs(minVal) * 0.2;
+      minVal -= delta;
+      maxVal += delta;
+    }
+
+    const span = maxVal - minVal;
+    let targetMin, targetMax;
+
+    if (minVal < 0 && maxVal > 0) {
+      const peak = Math.max(Math.abs(minVal), Math.abs(maxVal));
+      targetMax = peak * (1.0 + marginPercent);
+      targetMin = -peak * (1.0 + marginPercent);
+    } else {
+      targetMax = maxVal + span * marginPercent;
+      targetMin = minVal - span * marginPercent;
+      if (minVal === 0) targetMin = 0;
+    }
+
+    let targetSpan = targetMax - targetMin;
+    if (targetSpan <= 0) targetSpan = 1.0;
+
+    const rawStep = targetSpan / targetDivs;
+    const k = Math.floor(Math.log10(rawStep));
+    const unit = Math.pow(10, k);
+    const fraction = rawStep / unit;
+
+    let step;
+    if (fraction <= 1.2) {
+      step = 1.0 * unit;
+    } else if (fraction <= 2.5) {
+      step = 2.0 * unit;
+    } else if (fraction <= 6.0) {
+      step = 5.0 * unit;
+    } else {
+      step = 10.0 * unit;
+    }
+
+    if (targetSpan >= 2.0 && step < 1.0) {
+      step = 1.0;
+    }
+    if (step >= 1.0) {
+      step = Math.round(step);
+    }
+
+    let ymin = Math.floor(targetMin / step) * step;
+    let ymax = Math.ceil(targetMax / step) * step;
+
+    if (step >= 1.0) {
+      ymin = Math.round(ymin);
+      ymax = Math.round(ymax);
+      step = Math.round(step);
+    } else {
+      const decPlaces = Math.max(0, -k + 2);
+      const factor = Math.pow(10, decPlaces);
+      ymin = Math.round(ymin * factor) / factor;
+      ymax = Math.round(ymax * factor) / factor;
+      step = Math.round(step * factor) / factor;
+    }
+
+    if (ymin === ymax) {
+      ymax += step;
+      ymin -= step;
+    }
+
+    return { ymin, ymax, step };
   }
 
   // Поиск кривой в снимке по id или имени (регистронезависимо)
@@ -1479,8 +1637,22 @@
 
     let xmin = autoX ? dataXmin : (binding.xmin !== undefined ? binding.xmin : dataXmin);
     let xmax = autoX ? dataXmax : (binding.xmax !== undefined ? binding.xmax : dataXmax);
-    let ymin = autoY ? dataYmin : (binding.ymin !== undefined ? binding.ymin : dataYmin);
-    let ymax = autoY ? dataYmax : (binding.ymax !== undefined ? binding.ymax : dataYmax);
+
+    let ymin, ymax, stepY;
+    if (!isLogY && autoY) {
+      const autoLim = calculateAutoYLimits(dataYmin, dataYmax);
+      ymin = autoLim.ymin;
+      ymax = autoLim.ymax;
+      stepY = autoLim.step;
+    } else {
+      ymin = binding.ymin !== undefined ? binding.ymin : dataYmin;
+      ymax = binding.ymax !== undefined ? binding.ymax : dataYmax;
+      if (isLogY) {
+        if (ymin <= 0) ymin = 1e-12;
+        if (ymax <= ymin) ymax = ymin * 10;
+      }
+      stepY = (ymax - ymin) / 8 || 1;
+    }
 
     if (isLogX) {
       if (xmin <= 0) xmin = 1e-12;
@@ -1602,10 +1774,11 @@
         }
       }
     } else {
-      const divY = 8;
+      const divY = Math.max(1, Math.min(20, Math.round((ymax - ymin) / stepY)));
       for (let j = 0; j <= divY; j++) {
         const gy = Math.round(padTop + (plotH / divY) * j);
-        const isCenter = (j === 4);
+        const valY = ymax - (j / divY) * ySpan;
+        const isCenter = Math.abs(valY) < 1e-6 || (ymin >= 0 && j === divY) || (ymax <= 0 && j === 0);
 
         elements.push(new fabric.Line([padLeft, gy, padLeft + plotW, gy], {
           stroke: isCenter ? pal.axis_line : pal.grid_minor,
@@ -1617,8 +1790,9 @@
           stroke: pal.axis_line, strokeWidth: 1.2, selectable: false,
         }));
 
-        const valY = ymax - (j / divY) * ySpan;
-        const lblYStr = formatSi(valY, yUnit, 1);
+        const isIntVal = Math.abs(valY - Math.round(valY)) < 1e-5;
+        const decimals = (stepY >= 1 && isIntVal) ? 0 : (stepY >= 0.1 ? 1 : 2);
+        const lblYStr = formatSi(valY, yUnit, decimals);
         elements.push(new fabric.Text(lblYStr, {
           left: Math.round(padLeft - 8), top: gy,
           fontSize: axisFontSize, originX: 'right', originY: 'center', fill: pal.text_secondary,
@@ -1697,7 +1871,7 @@
     });
 
     group._currentLimits = {
-      xmin, xmax, ymin, ymax, xSpan, ySpan,
+      xmin, xmax, ymin, ymax, xSpan, ySpan, stepY,
       isLogX, isLogY,
       logXmin, logXmax, logXSpan,
       logYmin, logYmax, logYSpan,
@@ -2280,8 +2454,10 @@
     if (lim) {
       xminIn.value = formatSi(lim.xmin, lim.xUnit);
       xmaxIn.value = formatSi(lim.xmax, lim.xUnit);
-      yminIn.value = formatSi(lim.ymin, lim.yUnit);
-      ymaxIn.value = formatSi(lim.ymax, lim.yUnit);
+      const isIntY = Math.abs(lim.ymin - Math.round(lim.ymin)) < 1e-5 && Math.abs(lim.ymax - Math.round(lim.ymax)) < 1e-5;
+      const decY = isIntY ? 0 : 2;
+      yminIn.value = formatSi(lim.ymin, lim.yUnit, decY);
+      ymaxIn.value = formatSi(lim.ymax, lim.yUnit, decY);
     }
   }
 

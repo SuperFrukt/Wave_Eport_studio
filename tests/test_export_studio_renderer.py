@@ -26,7 +26,7 @@ from export_studio.template_schema import (
     LayoutTemplate,
     CanvasConfig,
 )
-from export_studio.engine.renderer import StudioRenderer
+from export_studio.engine.renderer import StudioRenderer, calculate_auto_y_limits
 from export_studio.engine.presets import (
     create_standard_scope_preset,
     create_scope_and_spectrum_preset,
@@ -201,6 +201,116 @@ class TestStudioRenderer(unittest.TestCase):
         img = self.renderer.render(self.snapshot, preset)
         self.assertIsInstance(img, Image.Image)
         self.assertEqual(img.size, (1920, 1080))
+
+    def test_calculate_auto_y_limits_bipolar_round_step(self):
+        """Проверка автоматического расчета пределов оси Y: запас >= 10%, целый круглый шаг."""
+        # Тест на демонстрационном сигнале CH2 (амплитуда 2.28 В)
+        ymin, ymax, step = calculate_auto_y_limits(-2.28, 2.28)
+        self.assertLessEqual(ymin, -2.28 * 1.10)
+        self.assertGreaterEqual(ymax, 2.28 * 1.10)
+        self.assertEqual(step, 1.0)
+        self.assertEqual(ymin, -3.0)
+        self.assertEqual(ymax, 3.0)
+        # Проверяем кратность шагу
+        self.assertEqual(ymin % step, 0.0)
+        self.assertEqual(ymax % step, 0.0)
+        self.assertEqual(int(step), step)
+
+    def test_calculate_auto_y_limits_sine_1v(self):
+        """Проверка расчета для стандартного синуса 1.0 В."""
+        ymin, ymax, step = calculate_auto_y_limits(-1.0, 1.0)
+        self.assertLessEqual(ymin, -1.10)
+        self.assertGreaterEqual(ymax, 1.10)
+        self.assertEqual(step, 1.0)
+        self.assertEqual(ymin, -2.0)
+        self.assertEqual(ymax, 2.0)
+
+    def test_calculate_auto_y_limits_unipolar(self):
+        """Проверка расчета для однополярного сигнала 0..3.3 В."""
+        ymin, ymax, step = calculate_auto_y_limits(0.0, 3.3)
+        self.assertEqual(ymin, 0.0)
+        self.assertGreaterEqual(ymax, 3.3 * 1.10)
+        self.assertEqual(step, 1.0)
+        self.assertEqual(ymax, 4.0)
+
+    def test_calculate_auto_y_limits_large_and_small(self):
+        """Проверка расчета для больших (220 В) и малых (50 мВ) напряжений."""
+        # Большие напряжения 220 В
+        ymin, ymax, step = calculate_auto_y_limits(-220.0, 220.0)
+        self.assertLessEqual(ymin, -220.0 * 1.10)
+        self.assertGreaterEqual(ymax, 220.0 * 1.10)
+        self.assertEqual(int(step), step)
+        self.assertEqual(ymin % step, 0.0)
+        self.assertEqual(ymax % step, 0.0)
+
+        # Малые напряжения 50 мВ
+        ymin_s, ymax_s, step_s = calculate_auto_y_limits(-0.05, 0.05)
+        self.assertLessEqual(ymin_s, -0.055)
+        self.assertGreaterEqual(ymax_s, 0.055)
+        self.assertAlmostEqual(ymin_s / step_s, round(ymin_s / step_s), places=5)
+        self.assertAlmostEqual(ymax_s / step_s, round(ymax_s / step_s), places=5)
+
+
+    def test_parse_si_value_all_prefixes_and_layout_conflicts(self):
+        """Проверка парсера parse_si_value со всеми СИ-приставками, опечатками и разрешением конфликтов раскладки."""
+        from export_studio.engine.formatters import parse_si_value
+
+        # 1. Разрешение конфликта 'г' (Гига) vs 'u' (Микро на той же клавише)
+        self.assertEqual(parse_si_value("10г"), 10e9)
+        self.assertEqual(parse_si_value("10Г"), 10e9)
+        self.assertEqual(parse_si_value("10ГГц"), 10e9)
+        self.assertEqual(parse_si_value("10u"), 10e-6)
+        self.assertEqual(parse_si_value("10us"), 10e-6)
+        self.assertEqual(parse_si_value("10мк"), 10e-6)
+        self.assertEqual(parse_si_value("10мкс"), 10e-6)
+
+        # 2. Разрешение регистра 'м' (милли, 10^-3) vs 'М' (мега, 10^6)
+        self.assertEqual(parse_si_value("10м"), 10e-3)
+        self.assertEqual(parse_si_value("10m"), 10e-3)
+        self.assertEqual(parse_si_value("10мс"), 10e-3)
+        self.assertEqual(parse_si_value("10ms"), 10e-3)
+        self.assertEqual(parse_si_value("10М"), 10e6)
+        self.assertEqual(parse_si_value("10M"), 10e6)
+        self.assertEqual(parse_si_value("10мгц"), 10e6)
+        self.assertEqual(parse_si_value("10mhz"), 10e6)
+        self.assertEqual(parse_si_value("10meg"), 10e6)
+
+        # 3. Опечатки раскладки клавиатуры
+        # 'ь' -> 'm' (милли)
+        self.assertEqual(parse_si_value("1.5ь"), 1.5e-3)
+        self.assertEqual(parse_si_value("1.5ьс"), 1.5e-3)
+        # 'r' -> 'к' (кило)
+        self.assertEqual(parse_si_value("10r"), 10e3)
+        # 'л' -> 'k' (кило)
+        self.assertEqual(parse_si_value("10л"), 10e3)
+        # 'y' -> 'н' (нано)
+        self.assertEqual(parse_si_value("10y"), 10e-9)
+        # 'зс' -> 'ps' (пико)
+        self.assertEqual(parse_si_value("10зс"), 10e-12)
+
+        # 4. Пико, Нано, Кило, Тера
+        self.assertEqual(parse_si_value("10п"), 10e-12)
+        self.assertEqual(parse_si_value("10p"), 10e-12)
+        self.assertEqual(parse_si_value("10пс"), 10e-12)
+        self.assertEqual(parse_si_value("10ps"), 10e-12)
+        self.assertEqual(parse_si_value("10н"), 10e-9)
+        self.assertEqual(parse_si_value("10n"), 10e-9)
+        self.assertEqual(parse_si_value("10нс"), 10e-9)
+        self.assertEqual(parse_si_value("10ns"), 10e-9)
+        self.assertEqual(parse_si_value("10к"), 10e3)
+        self.assertEqual(parse_si_value("10k"), 10e3)
+        self.assertEqual(parse_si_value("10кгц"), 10e3)
+        self.assertEqual(parse_si_value("10khz"), 10e3)
+        self.assertEqual(parse_si_value("10Т"), 10e12)
+        self.assertEqual(parse_si_value("10T"), 10e12)
+        self.assertEqual(parse_si_value("10тгц"), 10e12)
+
+        # 5. Запятые, знаки и базовые единицы
+        self.assertEqual(parse_si_value("1,5мс"), 1.5e-3)
+        self.assertEqual(parse_si_value("-2,28 В"), -2.28)
+        self.assertEqual(parse_si_value("+5.5V"), 5.5)
+        self.assertEqual(parse_si_value("100"), 100.0)
+        self.assertIsNone(parse_si_value("invalid"))
 
 
 if __name__ == "__main__":

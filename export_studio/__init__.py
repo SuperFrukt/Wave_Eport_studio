@@ -29,8 +29,16 @@ from export_studio.engine.themes import (
     get_theme_palette,
 )
 
+from export_studio.engine.formatters import (
+    format_time_si,
+    format_freq_si,
+    format_voltage_si,
+    parse_si_value,
+)
+
 from export_studio.engine.renderer import (
     StudioRenderer,
+    calculate_auto_y_limits,
 )
 
 from export_studio.engine.presets import (
@@ -71,6 +79,8 @@ __all__ = [
     "THEMES",
     "get_theme_palette",
     "StudioRenderer",
+    "calculate_auto_y_limits",
+    "parse_si_value",
     # Presets
     "create_standard_scope_preset",
     "create_scope_and_spectrum_preset",

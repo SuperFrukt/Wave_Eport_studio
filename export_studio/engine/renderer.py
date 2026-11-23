@@ -9,6 +9,7 @@
 from __future__ import annotations
 import base64
 import io
+import math
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -21,6 +22,7 @@ matplotlib.use("Agg") # Headless бэкенд без GUI
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.ticker import MultipleLocator
 
 from export_studio.dto import (
     ExportDataSnapshot,
@@ -38,6 +40,97 @@ from export_studio.template_schema import (
 )
 from export_studio.engine.themes import get_theme_palette, ThemePalette
 from export_studio.engine.formatters import format_time_si, format_freq_si, format_voltage_si
+
+
+def calculate_auto_y_limits(
+    min_val: float,
+    max_val: float,
+    margin_percent: float = 0.10,
+    target_divs: int = 6
+) -> Tuple[float, float, float]:
+    """
+    Автоматический расчет шкалы оси Y виджета графика:
+    - Запас на 10% (margin_percent) больше максимального и минимального значения;
+    - Округление пределов кратно круглому числу, чтобы шаг на графике был целым и круглым.
+
+    Возвращает:
+        (ymin, ymax, step)
+    """
+    min_val = float(min_val)
+    max_val = float(max_val)
+
+    if not np.isfinite(min_val) or not np.isfinite(max_val):
+        return -1.0, 1.0, 1.0
+
+    if min_val > max_val:
+        min_val, max_val = max_val, min_val
+
+    if min_val == max_val:
+        if min_val == 0.0:
+            return -1.0, 1.0, 1.0
+        delta = abs(min_val) * 0.2
+        min_val -= delta
+        max_val += delta
+
+    span = max_val - min_val
+
+    # 1. Запас 10% от пиков / диапазона
+    if min_val < 0.0 and max_val > 0.0:
+        # Для знакопеременного сигнала: симметричный запас от пика
+        peak = max(abs(min_val), abs(max_val))
+        target_max = peak * (1.0 + margin_percent)
+        target_min = -peak * (1.0 + margin_percent)
+    else:
+        # Для однополярного сигнала
+        target_max = max_val + span * margin_percent
+        target_min = min_val - span * margin_percent
+        if min_val == 0.0:
+            target_min = 0.0
+
+    target_span = target_max - target_min
+    if target_span <= 0.0:
+        target_span = 1.0
+
+    # 2. Выбор круглого шага (1, 2, 5 * 10^k)
+    raw_step = target_span / float(target_divs)
+    k = math.floor(math.log10(raw_step))
+    unit = 10.0 ** k
+    fraction = raw_step / unit
+
+    if fraction <= 1.2:
+        step = 1.0 * unit
+    elif fraction <= 2.5:
+        step = 2.0 * unit
+    elif fraction <= 6.0:
+        step = 5.0 * unit
+    else:
+        step = 10.0 * unit
+
+    # Если диапазон >= 2, шаг строго делаем целым числом (1, 2, 5, 10, ...)
+    if target_span >= 2.0 and step < 1.0:
+        step = 1.0
+    if step >= 1.0:
+        step = float(round(step))
+
+    # 3. Привязка пределов кратно шагу сетки
+    ymin = math.floor(target_min / step) * step
+    ymax = math.ceil(target_max / step) * step
+
+    if step >= 1.0:
+        ymin = float(round(ymin))
+        ymax = float(round(ymax))
+        step = float(round(step))
+    else:
+        dec_places = max(0, -k + 2)
+        ymin = round(ymin, dec_places)
+        ymax = round(ymax, dec_places)
+        step = round(step, dec_places)
+
+    if ymin == ymax:
+        ymax += step
+        ymin -= step
+
+    return ymin, ymax, step
 
 
 class StudioRenderer:
@@ -258,6 +351,21 @@ class StudioRenderer:
                     ax.set_ylim(f_ymin, f_ymax)
                 except Exception:
                     pass
+        else:
+            # Автоматический выбор масштаба оси Y: +10% запаса и круглый целый шаг
+            if not is_log_y and traces:
+                y_extremes = []
+                for trace in traces:
+                    if len(trace.y_data) > 0:
+                        y_extremes.append(float(np.min(trace.y_data)))
+                        y_extremes.append(float(np.max(trace.y_data)))
+                if y_extremes:
+                    try:
+                        f_ymin, f_ymax, f_step = calculate_auto_y_limits(min(y_extremes), max(y_extremes))
+                        ax.set_ylim(f_ymin, f_ymax)
+                        ax.yaxis.set_major_locator(MultipleLocator(f_step))
+                    except Exception:
+                        pass
 
         # Подписи осей
         if binding.get("show_labels", True) and traces:
