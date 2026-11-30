@@ -35,6 +35,10 @@ from export_studio.engine.presets import (
     create_gost_print_preset,
 )
 from export_studio.engine.themes import get_theme_palette, THEMES, ThemePalette
+from export_studio.engine.signal_scale import (
+    calculate_auto_y_limits as _calc_auto_y_limits,
+    parse_si_value as _parse_si_value,
+)
 
 
 class StudioBridgeApi:
@@ -140,7 +144,9 @@ class StudioBridgeApi:
         Сохраняет шаблон в JSON файл (через диалог или по указанному пути).
         """
         if template_data is not None:
-            self.save_template(template_data)
+            res = self.save_template(template_data)
+            if not res.get("success"):
+                return res
 
         if not file_path:
             if self._webview_window:
@@ -201,7 +207,9 @@ class StudioBridgeApi:
         Рендерит снимок по шаблону и сохраняет в файл (PNG, JPEG, PDF).
         """
         if template_data is not None:
-            self.save_template(template_data)
+            res = self.save_template(template_data)
+            if not res.get("success"):
+                return res
 
         if self.snapshot is None:
             return {"success": False, "error": "Нет снимка данных для экспорта"}
@@ -244,7 +252,9 @@ class StudioBridgeApi:
         Рендерит отчет и копирует его в системный буфер обмена Windows.
         """
         if template_data is not None:
-            self.save_template(template_data)
+            res = self.save_template(template_data)
+            if not res.get("success"):
+                return res
 
         if self.snapshot is None:
             return {"success": False, "error": "Нет снимка данных для экспорта"}
@@ -254,4 +264,25 @@ class StudioBridgeApi:
             return {"success": ok, "message": "Скопировано в буфер обмена" if ok else "Ошибка буфера"}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    # ── 5. ПРЕОБРАЗОВАНИЕ СИГНАЛОВ И ШКАЛ ───────────────────────────────────
+
+    def parse_si_value(self, value: Union[str, float, int, None]) -> Dict[str, Any]:
+        """Разбирает инженерную величину с СИ-приставкой через единый Python-парсер."""
+        parsed = _parse_si_value(value)
+        return {"success": parsed is not None, "value": parsed}
+
+    def calculate_auto_y_limits(
+        self,
+        min_val: float,
+        max_val: float,
+        margin_percent: float = 0.10,
+        target_divs: int = 6,
+    ) -> Dict[str, Any]:
+        """Возвращает округлённые пределы оси Y и шаг сетки через signal_scale."""
+        try:
+            ymin, ymax, step = _calc_auto_y_limits(float(min_val), float(max_val), float(margin_percent), int(target_divs))
+            return {"ymin": ymin, "ymax": ymax, "step": step}
+        except (TypeError, ValueError) as exc:
+            return {"success": False, "error": str(exc)}
 

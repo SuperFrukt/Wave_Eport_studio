@@ -761,3 +761,62 @@ html, body {
 }
 
 
+
+.metrics-fields-scroll {
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(55, 65, 81, 0.6);
+}
+
+.metrics-field-group-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #38bdf8;
+  margin: 6px 2px 2px;
+}
+
+.metrics-field-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  transition: background 0.15s;
+}
+
+.metrics-field-item:hover {
+  background: rgba(51, 65, 85, 0.55);
+}
+
+.metrics-field-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.metrics-field-name {
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.metrics-field-val {
+  color: #94a3b8;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  flex-shrink: 0;
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

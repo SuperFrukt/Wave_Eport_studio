@@ -32,6 +32,170 @@ class WidgetType(str, Enum):
 
 
 @dataclass
+class PlotCursorSpec:
+    """Типизированная конфигурация курсоров на графике."""
+    mode: str = "OFF"
+    source: Optional[str] = None
+    x1: float = 0.0
+    x2: float = 0.0
+    y1: float = 0.0
+    y2: float = 0.0
+    color: str = "#00FFFF"
+    line_style: str = "--"
+    line_width: float = 1.2
+
+    @classmethod
+    def from_dict(cls, d: Optional[Dict[str, Any]]) -> PlotCursorSpec:
+        d = d or {}
+        return cls(
+            mode=str(d.get("mode", "OFF")),
+            source=d.get("source"),
+            x1=float(d.get("x1", 0.0)),
+            x2=float(d.get("x2", 0.0)),
+            y1=float(d.get("y1", 0.0)),
+            y2=float(d.get("y2", 0.0)),
+            color=str(d.get("color", "#00FFFF")),
+            line_style=str(d.get("line_style", "--")),
+            line_width=float(d.get("line_width", 1.2)),
+        )
+
+
+@dataclass
+class PlotSpec:
+    """Типизированная спецификация виджета графика."""
+    trace_ids: List[str] = field(default_factory=list)
+    show_grid: bool = True
+    grid_style: str = "--"
+    log_x: bool = False
+    log_y: bool = False
+    auto_x: bool = True
+    auto_y: bool = True
+    xmin: Optional[float] = None
+    xmax: Optional[float] = None
+    ymin: Optional[float] = None
+    ymax: Optional[float] = None
+    show_labels: bool = True
+    show_legend: bool = False
+    show_cursors: bool = True
+    cursors: PlotCursorSpec = field(default_factory=PlotCursorSpec)
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any]) -> PlotSpec:
+        trace_ids = list(binding.get("trace_ids", []))
+        if not trace_ids and "trace_id" in binding:
+            trace_ids = [binding["trace_id"]]
+
+        def _opt_float(val: Any) -> Optional[float]:
+            if val is None:
+                return None
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return None
+
+        return cls(
+            trace_ids=trace_ids,
+            show_grid=bool(binding.get("show_grid", True)),
+            grid_style=str(binding.get("grid_style", "--")),
+            log_x=bool(binding.get("log_x", False)),
+            log_y=bool(binding.get("log_y", False)),
+            auto_x=bool(binding.get("auto_x", True)),
+            auto_y=bool(binding.get("auto_y", True)),
+            xmin=_opt_float(binding.get("xmin")),
+            xmax=_opt_float(binding.get("xmax")),
+            ymin=_opt_float(binding.get("ymin")),
+            ymax=_opt_float(binding.get("ymax")),
+            show_labels=bool(binding.get("show_labels", True)),
+            show_legend=bool(binding.get("show_legend", False)),
+            show_cursors=bool(binding.get("show_cursors", True)),
+            cursors=PlotCursorSpec.from_dict(binding.get("cursors")),
+        )
+
+
+@dataclass
+class TextSpec:
+    """Типизированная спецификация текстового виджета."""
+    template_string: str = "Текст"
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any], fallback_title: str = "") -> TextSpec:
+        return cls(template_string=str(binding.get("template_string", fallback_title or "Текст")))
+
+
+@dataclass
+class MathSpec:
+    """Типизированная спецификация формулы LaTeX."""
+    latex: str = r"f(x) = \sin(2\pi f t)"
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any]) -> MathSpec:
+        return cls(latex=str(binding.get("latex", r"f(x) = \sin(2\pi f t)")))
+
+
+@dataclass
+class ImageSpec:
+    """Типизированная спецификация изображения."""
+    image_id: Optional[str] = None
+    path: Optional[str] = None
+    scale_mode: str = "fit"
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any]) -> ImageSpec:
+        return cls(
+            image_id=binding.get("image_id"),
+            path=binding.get("path"),
+            scale_mode=str(binding.get("scale_mode", "fit")),
+        )
+
+
+@dataclass
+class MetricsTableSpec:
+    """Типизированная спецификация таблицы метрик."""
+    fields: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any]) -> MetricsTableSpec:
+        return cls(fields=list(binding.get("fields", [])))
+
+
+@dataclass
+class CursorInfoSpec:
+    """Типизированная спецификация карточки курсорных измерений."""
+    plot_id: Optional[str] = None
+    show_x: bool = True
+    show_y: bool = True
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any]) -> CursorInfoSpec:
+        return cls(
+            plot_id=binding.get("plot_id"),
+            show_x=bool(binding.get("show_x", True)),
+            show_y=bool(binding.get("show_y", True)),
+        )
+
+
+@dataclass
+class ShapeSpec:
+    """Типизированная спецификация декоративной фигуры."""
+    shape: str = "separator_h"
+
+    @classmethod
+    def from_binding(cls, binding: Dict[str, Any]) -> ShapeSpec:
+        return cls(shape=str(binding.get("shape", "separator_h")))
+
+
+WidgetSpec = Union[
+    PlotSpec,
+    TextSpec,
+    MathSpec,
+    ImageSpec,
+    MetricsTableSpec,
+    CursorInfoSpec,
+    ShapeSpec,
+]
+
+
+@dataclass
 class CanvasConfig:
     """Параметры рабочего листа/холста экспорта."""
     width: int = 1920                          # Ширина холста в пикселях
@@ -75,6 +239,29 @@ class WidgetConfig:
     locked: bool = False                       # Защита от перемещения и изменения размеров
     style: Dict[str, Any] = field(default_factory=dict) # Стили (шрифт, цвета, рамка, паддинг)
     binding: Dict[str, Any] = field(default_factory=dict) # Настройки привязки к данным
+
+    def __post_init__(self) -> None:
+        if len(self.rect) != 4:
+            raise ValueError(f"Widget '{self.widget_id}' rect должен содержать 4 элемента (x, y, w, h), получено: {self.rect}")
+        self.rect = (int(self.rect[0]), int(self.rect[1]), int(self.rect[2]), int(self.rect[3]))
+
+    def get_spec(self) -> WidgetSpec:
+        """Возвращает типизированную спецификацию виджета из словаря binding."""
+        if self.widget_type == WidgetType.PLOT:
+            return PlotSpec.from_binding(self.binding)
+        if self.widget_type == WidgetType.TEXT:
+            return TextSpec.from_binding(self.binding, fallback_title=self.title)
+        if self.widget_type == WidgetType.MATH:
+            return MathSpec.from_binding(self.binding)
+        if self.widget_type == WidgetType.IMAGE:
+            return ImageSpec.from_binding(self.binding)
+        if self.widget_type == WidgetType.METRICS_TABLE:
+            return MetricsTableSpec.from_binding(self.binding)
+        if self.widget_type == WidgetType.CURSOR_INFO:
+            return CursorInfoSpec.from_binding(self.binding)
+        if self.widget_type == WidgetType.SHAPE:
+            return ShapeSpec.from_binding(self.binding)
+        raise ValueError(f"Неподдерживаемый тип виджета: {self.widget_type}")
 
     def to_dict(self) -> Dict[str, Any]:
         return {

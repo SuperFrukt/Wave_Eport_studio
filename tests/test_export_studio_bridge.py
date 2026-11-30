@@ -181,6 +181,31 @@ class TestExportStudioBridge(unittest.TestCase):
         self.assertEqual(cursors["x1"], 0.001)
         self.assertEqual(cursors["y2"], 1.5)
 
+    def test_signal_scale_bridge_methods(self):
+        """Проверка доступа к единому модулю масштабирования и СИ-парсинга через мост."""
+        res_si = self.api.parse_si_value("500 мкс")
+        self.assertTrue(res_si["success"])
+        self.assertAlmostEqual(res_si["value"], 500e-6)
+
+        res_bad = self.api.parse_si_value("invalid_text")
+        self.assertFalse(res_bad["success"])
+        self.assertIsNone(res_bad["value"])
+
+        lim = self.api.calculate_auto_y_limits(-1.0, 1.0)
+        self.assertEqual(lim["step"], 1.0)
+        self.assertLessEqual(lim["ymin"], -1.1)
+        self.assertGreaterEqual(lim["ymax"], 1.1)
+
+    def test_invalid_template_data_propagates_error(self):
+        """Проверка: ошибка валидации template_data прерывает экспорт/сохранение."""
+        res = self.api.export_file(format="png", template_data="{broken_json")
+        self.assertFalse(res["success"])
+        self.assertIn("error", res)
+
+        bad_lim = self.api.calculate_auto_y_limits("not_a_number", 1.0)
+        self.assertFalse(bad_lim["success"])
+        self.assertIn("error", bad_lim)
+
 
 if __name__ == "__main__":
     unittest.main()

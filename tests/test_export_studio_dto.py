@@ -185,6 +185,31 @@ class TestExportStudioDTO(unittest.TestCase):
         self.assertTrue(w_plot.locked)
         self.assertEqual(w_plot.binding["trace_id"], "ch1")
 
+    def test_widget_typed_specs_and_validation(self):
+        """Проверка типизированных спецификаций WidgetConfig.get_spec() и валидации rect."""
+        from export_studio.template_schema import PlotSpec, MathSpec
+
+        w_plot = WidgetConfig(
+            widget_id="p1",
+            widget_type=WidgetType.PLOT,
+            rect=(0, 0, 800, 400),
+            binding={"trace_id": "ch1", "log_x": True, "cursors": {"mode": "XY", "x1": 0.1, "x2": 0.5}},
+        )
+        plot_spec = w_plot.get_spec()
+        self.assertIsInstance(plot_spec, PlotSpec)
+        self.assertEqual(plot_spec.trace_ids, ["ch1"])
+        self.assertTrue(plot_spec.log_x)
+        self.assertEqual(plot_spec.cursors.mode, "XY")
+        self.assertEqual(plot_spec.cursors.x2, 0.5)
+
+        w_math = WidgetConfig(widget_id="m1", widget_type=WidgetType.MATH, rect=(0, 0, 200, 100))
+        math_spec = w_math.get_spec()
+        self.assertIsInstance(math_spec, MathSpec)
+        self.assertIn("sin", math_spec.latex)
+
+        with self.assertRaises(ValueError):
+            WidgetConfig(widget_id="bad", widget_type=WidgetType.TEXT, rect=(0, 0, 100))
+
 
 if __name__ == "__main__":
     unittest.main()

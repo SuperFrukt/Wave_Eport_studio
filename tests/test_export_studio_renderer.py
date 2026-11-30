@@ -312,6 +312,86 @@ class TestStudioRenderer(unittest.TestCase):
         self.assertEqual(parse_si_value("100"), 100.0)
         self.assertIsNone(parse_si_value("invalid"))
 
+    def test_custom_widget_renderer_seam(self):
+        """Проверка подключаемости пользовательского рендерера через шов WidgetRenderer."""
+        from export_studio.template_schema import LayoutTemplate, WidgetConfig, WidgetType
+
+        called = []
+
+        class StubTextRenderer:
+            def render(self, ctx, widget):
+                called.append((widget.widget_id, ctx.dpi))
+
+        renderer = StudioRenderer()
+        renderer.register_widget_renderer(WidgetType.TEXT, StubTextRenderer())
+
+        tmpl = LayoutTemplate()
+        tmpl.add_widget(WidgetConfig(widget_id="stub_txt", widget_type=WidgetType.TEXT, rect=(10, 10, 100, 40)))
+        img = renderer.render(self.snapshot, tmpl)
+
+        self.assertIsNotNone(img)
+        self.assertEqual(called, [("stub_txt", tmpl.canvas.dpi)])
+
+    def test_clipboard_adapter_seam(self):
+        """Проверка изоляции Win32 буфера обмена за швом ClipboardAdapter."""
+        from export_studio.engine.presets import create_standard_scope_preset
+
+        captured = []
+
+        class StubClipboard:
+            def copy_image(self, image):
+                captured.append(image.size)
+                return True
+
+        renderer = StudioRenderer(clipboard_adapter=StubClipboard())
+        ok = renderer.copy_to_clipboard(self.snapshot, create_standard_scope_preset())
+
+        self.assertTrue(ok)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0], (1920, 1080))
+
+    def test_invalid_latex_fallback_does_not_crash(self):
+        """Проверка: синтаксически битый LaTeX не роняет рендеринг и рисует текст-заглушку."""
+        from export_studio.template_schema import LayoutTemplate, WidgetConfig, WidgetType
+
+        renderer = StudioRenderer()
+        tmpl = LayoutTemplate()
+        tmpl.add_widget(
+            WidgetConfig(
+                widget_id="broken_math",
+                widget_type=WidgetType.MATH,
+                rect=(20, 20, 300, 100),
+                binding={"latex": r"\frac{1}{"},
+            )
+        )
+        img = renderer.render(self.snapshot, tmpl)
+        self.assertEqual(img.size, (1920, 1080))
+
+    def test_default_font_path_respected(self):
+        """Проверка: переданный default_font_path используется в get_font первым."""
+        renderer = StudioRenderer(default_font_path="arial.ttf")
+        font = renderer.get_font(size=16)
+        self.assertIsNotNone(font)
+        self.assertIn(("arial.ttf", 16), renderer._font_cache)
+
+    def test_metrics_table_renders_metrics_and_metadata_variables(self):
+        """Проверка: виджет METRICS_TABLE поддерживает как метрики, так и переменные метаданных."""
+        from export_studio.template_schema import LayoutTemplate, WidgetConfig, WidgetType
+
+        renderer = StudioRenderer()
+        tmpl = LayoutTemplate()
+        tmpl.add_widget(
+            WidgetConfig(
+                widget_id="tbl_mixed",
+                widget_type=WidgetType.METRICS_TABLE,
+                rect=(20, 20, 500, 400),
+                title="ПАРАМЕТРЫ И МЕТАДАННЫЕ",
+                binding={"fields": ["vpp", "device.model", "session.operator"]},
+            )
+        )
+        img = renderer.render(self.snapshot, tmpl)
+        self.assertEqual(img.size, (1920, 1080))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1444,6 +1444,9 @@
       case 'plot':
         fabricObj = createPlotWidget(widgetConfig, pal);
         break;
+      case 'metrics_table':
+        fabricObj = createMetricsTableWidget(widgetConfig, pal);
+        break;
       case 'cursor_info':
         fabricObj = createCursorInfoWidget(widgetConfig, pal);
         break;
@@ -1486,7 +1489,7 @@
   function createTextWidget(cfg, pal) {
     const [x, y, w, h] = cfg.rect;
     const style = cfg.style || {};
-    let rawText = style.text || 'Новый текст';
+    let rawText = cfg.binding?.template_string ?? style.text ?? 'Новый текст';
     const displayText = replacePlaceholders(rawText);
 
     const textbox = new fabric.Textbox(displayText, {
@@ -1503,10 +1506,132 @@
     textbox.on('changed', () => {
       cfg.style = cfg.style || {};
       cfg.style.text = textbox.text;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.template_string = textbox.text;
       saveUndoState();
     });
 
     return textbox;
+  }
+
+  const VARIABLE_LABELS_RU = {
+    'device.vendor': 'Производитель',
+    'device.model': 'Модель прибора',
+    'device.serial': 'Серийный №',
+    'device.firmware': 'Прошивка',
+    'session.title': 'Протокол',
+    'session.operator': 'Оператор',
+    'session.dut': 'Объект (DUT)',
+    'session.notes': 'Примечание',
+    'timestamp': 'Время снимка',
+    'date': 'Дата',
+  };
+
+  function resolveMetricsTableRows(cfg) {
+    const hasExplicitFields = Array.isArray(cfg.binding?.fields);
+    const fields = hasExplicitFields ? cfg.binding.fields : [];
+    const metrics = state.snapshot?.metrics || {};
+    const vars = state.snapshot?.variables || {};
+    const rows = [];
+
+    if (hasExplicitFields) {
+      for (const key of fields) {
+        if (metrics[key]) {
+          const m = metrics[key];
+          const lbl = m.channel_or_source ? `${m.title} (${m.channel_or_source})` : m.title;
+          rows.push({ key, label: lbl, value: m.formatted_value });
+        } else if (vars[key] !== undefined) {
+          rows.push({ key, label: VARIABLE_LABELS_RU[key] || key, value: String(vars[key]) });
+        }
+      }
+    } else {
+      for (const [key, m] of Object.entries(metrics)) {
+        const lbl = m.channel_or_source ? `${m.title} (${m.channel_or_source})` : m.title;
+        rows.push({ key, label: lbl, value: m.formatted_value });
+      }
+    }
+    return rows;
+  }
+
+  // 1.5. Виджет таблицы параметров и метаданных (metrics_table)
+  function createMetricsTableWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const style = cfg.style || {};
+    const pad = style.pad || 12;
+    const fontSize = style.font_size || 14;
+    const titleFontSize = style.title_font_size || 15;
+    const fontFamily = style.font_family || 'Segoe UI';
+
+    const bg = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h,
+      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
+    });
+    const elements = [bg];
+
+    let currY = pad;
+    if (cfg.title) {
+      elements.push(new fabric.Text(cfg.title, {
+        left: pad + 2, top: currY, fontSize: titleFontSize,
+        fontFamily: fontFamily, fontWeight: 'bold', fill: pal.text_secondary,
+        selectable: false,
+      }));
+      currY += titleFontSize + 10;
+    }
+
+    const rows = resolveMetricsTableRows(cfg);
+    const headerH = Math.max(24, Math.round(fontSize * 1.9));
+    const rowH = Math.max(22, Math.round(fontSize * 1.75));
+    const innerW = Math.max(40, w - 2 * pad);
+
+    if (rows.length === 0) {
+      elements.push(new fabric.Text('Нет выбранных полей (выберите в инспекторе справа)', {
+        left: pad + 4, top: currY + 8, fontSize: fontSize,
+        fontFamily: fontFamily, fill: pal.text_secondary, selectable: false,
+      }));
+      return new fabric.Group(elements, { left: x, top: y, width: w, height: h });
+    }
+
+    // Шапка таблицы
+    elements.push(new fabric.Rect({
+      left: pad, top: currY, width: innerW, height: headerH,
+      fill: pal.grid_major || '#1E293B', rx: 3, ry: 3, selectable: false,
+    }));
+    elements.push(new fabric.Text('Параметр', {
+      left: pad + 8, top: currY + Math.round((headerH - fontSize) / 2),
+      fontSize: fontSize, fontFamily: fontFamily, fontWeight: 'bold',
+      fill: pal.text_secondary, selectable: false,
+    }));
+    elements.push(new fabric.Text('Значение', {
+      left: pad + innerW - 8, top: currY + Math.round((headerH - fontSize) / 2),
+      originX: 'right', fontSize: fontSize, fontFamily: fontFamily, fontWeight: 'bold',
+      fill: pal.text_secondary, selectable: false,
+    }));
+    currY += headerH + 2;
+
+    const valColor = state.currentTheme === 'dark' ? '#00E5FF' : pal.text_primary;
+    rows.forEach((row, idx) => {
+      if (currY + rowH > h - pad) return;
+      if (idx % 2 === 1) {
+        elements.push(new fabric.Rect({
+          left: pad, top: currY, width: innerW, height: rowH,
+          fill: 'rgba(148, 163, 184, 0.08)', selectable: false,
+        }));
+      }
+      const textTop = currY + Math.round((rowH - fontSize) / 2);
+      elements.push(new fabric.Text(String(row.label), {
+        left: pad + 8, top: textTop,
+        fontSize: fontSize, fontFamily: fontFamily, fill: pal.text_primary,
+        selectable: false,
+      }));
+      elements.push(new fabric.Text(String(row.value), {
+        left: pad + innerW - 8, top: textTop, originX: 'right',
+        fontSize: fontSize, fontFamily: fontFamily, fontWeight: 'bold',
+        fill: valColor, selectable: false,
+      }));
+      currY += rowH;
+    });
+
+    return new fabric.Group(elements, { left: x, top: y, width: w, height: h });
   }
 
   // 2. Виджет формулы LaTeX (KaTeX)
@@ -2229,7 +2354,7 @@
 
     if (obj.widgetType === 'text') {
       document.getElementById('textSpecificProps').style.display = 'block';
-      document.getElementById('propTextContent').value = cfg.style?.text || obj.text || '';
+      document.getElementById('propTextContent').value = cfg.binding?.template_string ?? cfg.style?.text ?? obj.text ?? '';
       document.getElementById('propTextFontSize').value = cfg.style?.font_size || obj.fontSize || 18;
       document.getElementById('propTextColor').value = cfg.style?.text_color || obj.fill || '#FFFFFF';
       document.getElementById('propTextFontFamily').value = cfg.style?.font_family || obj.fontFamily || 'Segoe UI';
@@ -2243,6 +2368,7 @@
       document.querySelectorAll('#textFormattingGroup .btn-text-align').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-align') === align);
       });
+      updatePlaceholderSelectOptions();
     } else if (obj.widgetType === 'math') {
       document.getElementById('mathSpecificProps').style.display = 'block';
       document.getElementById('propMathFormula').value = cfg.style?.formula || '';
@@ -2262,6 +2388,11 @@
       updatePlotTracesUI(cfg);
       updatePlotCursorsUI(cfg);
       updatePlotLimitsUI(obj, cfg);
+    } else if (obj.widgetType === 'metrics_table') {
+      document.getElementById('metricsTableSpecificProps').style.display = 'block';
+      document.getElementById('propMetricsFontSize').value = cfg.style?.font_size || 14;
+      document.getElementById('propMetricsTitleFontSize').value = cfg.style?.title_font_size || 15;
+      updateMetricsTableUI(cfg);
     } else if (obj.widgetType === 'cursor_info') {
       document.getElementById('cursorInfoSpecificProps').style.display = 'block';
       document.getElementById('propCursorInfoFontSize').value = cfg.style?.font_size || 16;
@@ -2271,6 +2402,98 @@
     }
 
     state.isUpdatingUI = false;
+  }
+
+  function updatePlaceholderSelectOptions() {
+    const sel = document.getElementById('selectPlaceholder');
+    if (!sel) return;
+    const vars = state.snapshot?.variables || {};
+    sel.innerHTML = '<option value="">-- Выберите переменную --</option>';
+    for (const [k, v] of Object.entries(vars)) {
+      const opt = document.createElement('option');
+      opt.value = `{${k}}`;
+      const preview = String(v).length > 26 ? `${String(v).slice(0, 26)}…` : String(v);
+      opt.textContent = `{${k}} — ${preview}`;
+      sel.appendChild(opt);
+    }
+  }
+
+  function updateMetricsTableUI(cfg) {
+    const listEl = document.getElementById('metricsTableFieldsList');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    cfg.binding = cfg.binding || {};
+    const metrics = state.snapshot?.metrics || {};
+    const vars = state.snapshot?.variables || {};
+    // Если fields не задан или пуст, по умолчанию считаем выбранными все метрики (как при рендеринге)
+    if (!Array.isArray(cfg.binding.fields)) {
+      cfg.binding.fields = Object.keys(metrics);
+    }
+    const selectedFields = cfg.binding.fields;
+    const filterText = (document.getElementById('metricsFilterInput')?.value || '').trim().toLowerCase();
+
+    const appendGroup = (groupTitle, entries) => {
+      const filtered = entries.filter(([key, label, val]) => {
+        if (!filterText) return true;
+        return (
+          key.toLowerCase().includes(filterText) ||
+          label.toLowerCase().includes(filterText) ||
+          String(val).toLowerCase().includes(filterText)
+        );
+      });
+      if (filtered.length === 0) return;
+
+      const hdr = document.createElement('div');
+      hdr.className = 'metrics-field-group-title';
+      hdr.textContent = groupTitle;
+      listEl.appendChild(hdr);
+
+      for (const [key, label, val] of filtered) {
+        const row = document.createElement('label');
+        row.className = 'metrics-field-item';
+        const isChecked = selectedFields.includes(key);
+
+        row.innerHTML = `
+          <span class="metrics-field-left">
+            <input type="checkbox" value="${key}" ${isChecked ? 'checked' : ''}>
+            <span class="metrics-field-name" title="${key}">${label}</span>
+          </span>
+          <span class="metrics-field-val" title="${String(val)}">${String(val)}</span>
+        `;
+
+        row.querySelector('input[type="checkbox"]').addEventListener('change', (e) => {
+          const idx = cfg.binding.fields.indexOf(key);
+          if (e.target.checked) {
+            if (idx < 0) cfg.binding.fields.push(key);
+          } else {
+            if (idx >= 0) cfg.binding.fields.splice(idx, 1);
+          }
+          refreshWidget(cfg.widget_id, true);
+          saveUndoState();
+        });
+
+        listEl.appendChild(row);
+      }
+    };
+
+    const metricEntries = Object.entries(metrics).map(([k, m]) => [
+      k,
+      m.channel_or_source ? `${m.title} (${m.channel_or_source})` : m.title,
+      m.formatted_value,
+    ]);
+    const varEntries = Object.entries(vars).map(([k, v]) => [
+      k,
+      VARIABLE_LABELS_RU[k] ? `${VARIABLE_LABELS_RU[k]} (${k})` : k,
+      v,
+    ]);
+
+    appendGroup('Результаты измерений (Метрики)', metricEntries);
+    appendGroup('Метаданные и переменные', varEntries);
+
+    if (listEl.children.length === 0) {
+      listEl.innerHTML = '<div style="font-size:12px;color:#94A3B8;padding:8px;">Ничего не найдено</div>';
+    }
   }
 
   function updateMathPreview(formula) {
@@ -2564,6 +2787,15 @@
           cursors: { mode: 'XY', source: allTraces[0] || 'ch1' }
         }
       };
+    } else if (type === 'metrics_table') {
+      const defaultFields = state.snapshot?.metrics ? Object.keys(state.snapshot.metrics) : [];
+      newWidget = {
+        widget_id: wId, widget_type: 'metrics_table',
+        title: 'ПАРАМЕТРЫ И МЕТАДАННЫЕ',
+        rect: [140, 140, 480, 360], z_order: state.template.widgets.length + 1,
+        style: { show_card: true, font_size: 14, title_font_size: 15 },
+        binding: { fields: defaultFields }
+      };
     } else if (type === 'cursor_info') {
       const firstPlot = state.template.widgets.find(w => w.widget_type === 'plot');
       newWidget = {
@@ -2762,6 +2994,7 @@
     document.getElementById('btnAddPlot').addEventListener('click', () => addWidget('plot'));
     document.getElementById('btnAddText').addEventListener('click', () => addWidget('text'));
     document.getElementById('btnAddMath').addEventListener('click', () => addWidget('math'));
+    document.getElementById('btnAddMetricsTable')?.addEventListener('click', () => addWidget('metrics_table'));
     document.getElementById('btnAddCursorInfo').addEventListener('click', () => addWidget('cursor_info'));
 
     // Undo / Redo / Delete
@@ -3159,8 +3392,71 @@
       if (!active || active.widgetType !== 'text') return;
       active.widgetConfig.style = active.widgetConfig.style || {};
       active.widgetConfig.style.text = e.target.value;
+      active.widgetConfig.binding = active.widgetConfig.binding || {};
+      active.widgetConfig.binding.template_string = e.target.value;
       active.text = replacePlaceholders(e.target.value);
       state.canvas.requestRenderAll();
+      saveUndoState();
+    });
+
+    // Настройки таблицы метрик и метаданных
+    document.getElementById('metricsFilterInput')?.addEventListener('input', () => {
+      const active = state.canvas.getActiveObject();
+      if (active && active.widgetType === 'metrics_table') {
+        updateMetricsTableUI(active.widgetConfig);
+      }
+    });
+
+    document.getElementById('btnMetricsSelectAll')?.addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'metrics_table') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+      const mKeys = Object.keys(state.snapshot?.metrics || {});
+      const vKeys = Object.keys(state.snapshot?.variables || {});
+      cfg.binding.fields = [...mKeys, ...vKeys];
+      updateMetricsTableUI(cfg);
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    });
+
+    document.getElementById('btnMetricsOnlyMetrics')?.addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'metrics_table') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.fields = Object.keys(state.snapshot?.metrics || {});
+      updateMetricsTableUI(cfg);
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    });
+
+    document.getElementById('btnMetricsClearAll')?.addEventListener('click', () => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'metrics_table') return;
+      const cfg = active.widgetConfig;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.fields = [];
+      updateMetricsTableUI(cfg);
+      refreshWidget(cfg.widget_id, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propMetricsFontSize')?.addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'metrics_table') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.font_size = parseInt(e.target.value) || 14;
+      refreshWidget(active.widgetId, true);
+      saveUndoState();
+    });
+
+    document.getElementById('propMetricsTitleFontSize')?.addEventListener('input', (e) => {
+      const active = state.canvas.getActiveObject();
+      if (!active || active.widgetType !== 'metrics_table') return;
+      active.widgetConfig.style = active.widgetConfig.style || {};
+      active.widgetConfig.style.title_font_size = parseInt(e.target.value) || 15;
+      refreshWidget(active.widgetId, true);
       saveUndoState();
     });
 

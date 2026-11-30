@@ -61,6 +61,7 @@
         <button id="btnAddPlot" class="btn btn-secondary" title="Добавить блок графика">+ График</button>
         <button id="btnAddText" class="btn btn-secondary" title="Добавить текстовый блок с автопереносом">+ Текст</button>
         <button id="btnAddMath" class="btn btn-secondary" title="Добавить математическую формулу LaTeX">+ Формула</button>
+        <button id="btnAddMetricsTable" class="btn btn-secondary" title="Добавить таблицу параметров и метаданных">+ Таблица</button>
         <button id="btnAddCursorInfo" class="btn btn-secondary" title="Добавить плашку измерений курсоров">+ Курсоры</button>
       </div>
 
@@ -399,6 +400,31 @@
                 <div class="form-row"><label>Xmax:</label><input type="text" id="plotXmax" placeholder="3мс"></div>
                 <div class="form-row"><label>Ymin:</label><input type="text" id="plotYmin" placeholder="-2.5В"></div>
                 <div class="form-row"><label>Ymax:</label><input type="text" id="plotYmax" placeholder="2.5В"></div>
+              </div>
+            </div>
+
+            <!-- Секция для ТАБЛИЦЫ МЕТРИК И МЕТАДАННЫХ -->
+            <div id="metricsTableSpecificProps" class="panel-section widget-subprops">
+              <h4>Отображаемые данные и переменные</h4>
+              <div class="form-row">
+                <input type="text" id="metricsFilterInput" placeholder="Поиск по переменным и метрикам...">
+              </div>
+              <div class="btn-group-3" style="margin-bottom: 8px;">
+                <button type="button" id="btnMetricsSelectAll" class="btn btn-xs">Все</button>
+                <button type="button" id="btnMetricsOnlyMetrics" class="btn btn-xs">Метрики</button>
+                <button type="button" id="btnMetricsClearAll" class="btn btn-xs">Сбросить</button>
+              </div>
+              <div id="metricsTableFieldsList" class="checkbox-list metrics-fields-scroll"></div>
+              <h4 style="margin-top: 12px;">Шрифт таблицы</h4>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Шрифт строк (px):</label>
+                  <input type="number" id="propMetricsFontSize" value="14" min="10" max="28">
+                </div>
+                <div class="form-row">
+                  <label>Заголовок (px):</label>
+                  <input type="number" id="propMetricsTitleFontSize" value="15" min="10" max="32">
+                </div>
               </div>
             </div>
 
