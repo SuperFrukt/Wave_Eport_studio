@@ -7,6 +7,7 @@
 """
 
 from __future__ import annotations
+import base64
 import io
 import os
 from typing import Dict, Optional, Tuple
@@ -174,16 +175,24 @@ class StudioRenderer:
     # Методы экспорта в файлы и системный буфер
     # -------------------------------------------------------------
 
-    def export_to_file(
-        self,
-        snapshot: ExportDataSnapshot,
-        template: LayoutTemplate,
+    @staticmethod
+    def decode_data_url(data_url: str) -> Image.Image:
+        """Декодирует data:image/...;base64,... в RGBA PIL.Image."""
+        if not data_url or "," not in data_url:
+            raise ValueError("Некорректный формат data URL изображения")
+        _, b64_payload = data_url.split(",", 1)
+        raw_bytes = base64.b64decode(b64_payload)
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            return opened.convert("RGBA")
+
+    @staticmethod
+    def save_image(
+        img: Image.Image,
         output_path: str,
         format: Optional[str] = None,
+        dpi: int = 150,
     ) -> str:
-        """Рендерит и сохраняет изображение в файл (PNG, JPEG, PDF)."""
-        img = self.render(snapshot, template)
-
+        """Сохраняет готовый PIL.Image в файл (PNG, JPEG, PDF)."""
         ext = os.path.splitext(output_path)[1].lower()
         if not format:
             format = (
@@ -195,16 +204,49 @@ class StudioRenderer:
         fmt_upper = format.upper()
         if fmt_upper == "PDF":
             rgb_img = Image.new("RGB", img.size, (255, 255, 255))
-            rgb_img.paste(img, mask=img.split()[3])
-            rgb_img.save(output_path, "PDF", resolution=template.canvas.dpi)
+            if img.mode == "RGBA":
+                rgb_img.paste(img, mask=img.split()[3])
+            else:
+                rgb_img.paste(img)
+            rgb_img.save(output_path, "PDF", resolution=dpi)
         elif fmt_upper in ("JPG", "JPEG"):
             rgb_img = Image.new("RGB", img.size, (255, 255, 255))
-            rgb_img.paste(img, mask=img.split()[3])
+            if img.mode == "RGBA":
+                rgb_img.paste(img, mask=img.split()[3])
+            else:
+                rgb_img.paste(img)
             rgb_img.save(output_path, "JPEG", quality=95)
         else:
             img.save(output_path, "PNG")
 
         return output_path
+
+    def export_image_data_url(
+        self,
+        data_url: str,
+        output_path: str,
+        format: Optional[str] = None,
+        dpi: int = 150,
+    ) -> str:
+        """Сохраняет WYSIWYG-снимок холста (data URL) в файл (PNG, JPEG, PDF)."""
+        img = self.decode_data_url(data_url)
+        return self.save_image(img, output_path, format=format, dpi=dpi)
+
+    def copy_image_data_url_to_clipboard(self, data_url: str) -> bool:
+        """Копирует WYSIWYG-снимок холста (data URL) в системный буфер обмена."""
+        img = self.decode_data_url(data_url)
+        return self._clipboard.copy_image(img)
+
+    def export_to_file(
+        self,
+        snapshot: ExportDataSnapshot,
+        template: LayoutTemplate,
+        output_path: str,
+        format: Optional[str] = None,
+    ) -> str:
+        """Рендерит и сохраняет изображение в файл (PNG, JPEG, PDF)."""
+        img = self.render(snapshot, template)
+        return self.save_image(img, output_path, format=format, dpi=template.canvas.dpi)
 
     def export_to_bytes(
         self,

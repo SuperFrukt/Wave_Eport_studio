@@ -344,11 +344,71 @@
   }
 
   // ── ЭКСПОРТ И БУФЕР ОБМЕНА ────────────────────────────────────────────────
+  function captureCanvasDataUrl(multiplier = 1.5) {
+    if (!state.canvas) return null;
+    const origW = state.template?.canvas?.width || 1920;
+    const origH = state.template?.canvas?.height || 1080;
+    const prevW = state.canvas.getWidth();
+    const prevH = state.canvas.getHeight();
+    const prevZoom = state.canvas.getZoom();
+    const prevActive = state.canvas.getActiveObject();
+    const prevGuides = { x: state.guides?.x ?? null, y: state.guides?.y ?? null };
+    const prevActiveIds = prevActive
+      ? (prevActive.type === 'activeSelection'
+          ? prevActive.getObjects().filter((o) => o.widgetId).map((o) => o.widgetId)
+          : (prevActive.widgetId ? [prevActive.widgetId] : []))
+      : [];
+    const prevGroupId = prevActive?.logicalGroupId || null;
+
+    let dataUrl = null;
+    try {
+      if (state.guides) {
+        state.guides.x = null;
+        state.guides.y = null;
+      }
+      state.canvas.discardActiveObject();
+      state.canvas.setDimensions({ width: origW, height: origH });
+      state.canvas.setZoom(1);
+      state.canvas.renderAll();
+
+      dataUrl = state.canvas.toDataURL({
+        format: 'png',
+        multiplier,
+      });
+    } catch (err) {
+      console.warn('WYSIWYG toDataURL fallback to Python renderer:', err);
+      dataUrl = null;
+    } finally {
+      state.canvas.setDimensions({ width: prevW, height: prevH });
+      state.canvas.setZoom(prevZoom);
+      if (state.guides) {
+        state.guides.x = prevGuides.x;
+        state.guides.y = prevGuides.y;
+      }
+      if (prevGroupId && ES.interactions?.selectLogicalGroup) {
+        ES.interactions.selectLogicalGroup(prevGroupId);
+      } else if (prevActiveIds.length > 1) {
+        const objs = prevActiveIds
+          .map((id) => state.canvas.getObjects().find((o) => o.widgetId === id))
+          .filter(Boolean);
+        if (objs.length > 1) {
+          state.canvas.setActiveObject(new fabric.ActiveSelection(objs, { canvas: state.canvas }));
+        }
+      } else if (prevActiveIds.length === 1) {
+        const obj = state.canvas.getObjects().find((o) => o.widgetId === prevActiveIds[0]);
+        if (obj) state.canvas.setActiveObject(obj);
+      }
+      state.canvas.requestRenderAll();
+    }
+    return dataUrl;
+  }
+
   async function exportFile(fmt) {
     showStatus(`Экспорт в ${fmt.toUpperCase()}...`);
+    const dataUrl = captureCanvasDataUrl(1.5);
     if (window.pywebview?.api) {
       try {
-        const res = await window.pywebview.api.export_file(fmt, state.template);
+        const res = await window.pywebview.api.export_file(fmt, state.template, null, dataUrl);
         if (res.success) {
           showStatus(`Файл сохранен: ${res.path}`);
         } else if (res.canceled) {
@@ -359,8 +419,7 @@
       } catch (e) {
         showStatus(`Ошибка экспорта: ${e.message}`);
       }
-    } else {
-      const dataUrl = state.canvas.toDataURL({ format: fmt === 'pdf' ? 'png' : fmt });
+    } else if (dataUrl) {
       const a = document.createElement('a');
       a.href = dataUrl;
       a.download = `report.${fmt === 'pdf' ? 'png' : fmt}`;
@@ -371,9 +430,10 @@
 
   async function copyClipboard() {
     showStatus('Копирование в буфер обмена...');
+    const dataUrl = captureCanvasDataUrl(1.5);
     if (window.pywebview?.api) {
       try {
-        const res = await window.pywebview.api.copy_to_clipboard(state.template);
+        const res = await window.pywebview.api.copy_to_clipboard(state.template, dataUrl);
         if (res.success) {
           showStatus('Скопировано в буфер обмена Windows!');
         } else {

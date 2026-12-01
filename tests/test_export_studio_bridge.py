@@ -206,6 +206,39 @@ class TestExportStudioBridge(unittest.TestCase):
         self.assertFalse(bad_lim["success"])
         self.assertIn("error", bad_lim)
 
+    def test_wysiwyg_image_data_url_export_and_clipboard(self):
+        """Проверка WYSIWYG-экспорта (image_data_url) в PNG, PDF и буфер обмена."""
+        import base64
+        import io
+        from unittest.mock import patch
+        from PIL import Image
+
+        img = Image.new("RGBA", (320, 180), (18, 18, 20, 255))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            png_path = os.path.join(tmpdir, "wysiwyg.png")
+            pdf_path = os.path.join(tmpdir, "wysiwyg.pdf")
+
+            res_png = self.api.export_file(format="png", output_path=png_path, image_data_url=data_url)
+            self.assertTrue(res_png["success"])
+            self.assertTrue(os.path.exists(png_path))
+            with Image.open(png_path) as out_png:
+                self.assertEqual(out_png.size, (320, 180))
+
+            res_pdf = self.api.export_file(format="pdf", output_path=pdf_path, image_data_url=data_url)
+            self.assertTrue(res_pdf["success"])
+            self.assertTrue(os.path.exists(pdf_path))
+            self.assertGreater(os.path.getsize(pdf_path), 500)
+
+        with patch.object(self.api.renderer._clipboard, "copy_image", return_value=True) as mock_clip:
+            res_clip = self.api.copy_to_clipboard(image_data_url=data_url)
+            self.assertTrue(res_clip["success"])
+            mock_clip.assert_called_once()
+            self.assertEqual(mock_clip.call_args[0][0].size, (320, 180))
+
 
 if __name__ == "__main__":
     unittest.main()

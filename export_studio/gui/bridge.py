@@ -205,17 +205,19 @@ class StudioBridgeApi:
         self,
         format: str = "png",
         template_data: Optional[Union[str, Dict[str, Any]]] = None,
-        output_path: Optional[str] = None
+        output_path: Optional[str] = None,
+        image_data_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Рендерит снимок по шаблону и сохраняет в файл (PNG, JPEG, PDF).
+        Рендерит снимок по шаблону (или использует WYSIWYG-снимок холста image_data_url)
+        и сохраняет в файл (PNG, JPEG, PDF).
         """
         if template_data is not None:
             res = self.save_template(template_data)
             if not res.get("success"):
                 return res
 
-        if self.snapshot is None:
+        if self.snapshot is None and not image_data_url:
             return {"success": False, "error": "Нет снимка данных для экспорта"}
 
         fmt = format.lower()
@@ -241,30 +243,40 @@ class StudioBridgeApi:
             return {"success": False, "canceled": True}
 
         try:
-            saved_path = self.renderer.export_to_file(
-                self.snapshot, self.template, output_path, format=fmt
-            )
+            if image_data_url:
+                dpi = self.template.canvas.dpi if self.template else 150
+                saved_path = self.renderer.export_image_data_url(
+                    image_data_url, output_path, format=fmt, dpi=dpi
+                )
+            else:
+                saved_path = self.renderer.export_to_file(
+                    self.snapshot, self.template, output_path, format=fmt
+                )
             return {"success": True, "path": saved_path}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
     def copy_to_clipboard(
         self,
-        template_data: Optional[Union[str, Dict[str, Any]]] = None
+        template_data: Optional[Union[str, Dict[str, Any]]] = None,
+        image_data_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Рендерит отчет и копирует его в системный буфер обмена Windows.
+        Копирует WYSIWYG-снимок холста (или отрендеренный шаблон) в буфер обмена Windows.
         """
         if template_data is not None:
             res = self.save_template(template_data)
             if not res.get("success"):
                 return res
 
-        if self.snapshot is None:
+        if self.snapshot is None and not image_data_url:
             return {"success": False, "error": "Нет снимка данных для экспорта"}
 
         try:
-            ok = self.renderer.copy_to_clipboard(self.snapshot, self.template)
+            if image_data_url:
+                ok = self.renderer.copy_image_data_url_to_clipboard(image_data_url)
+            else:
+                ok = self.renderer.copy_to_clipboard(self.snapshot, self.template)
             return {"success": ok, "message": "Скопировано в буфер обмена" if ok else "Ошибка буфера"}
         except Exception as e:
             return {"success": False, "error": str(e)}
