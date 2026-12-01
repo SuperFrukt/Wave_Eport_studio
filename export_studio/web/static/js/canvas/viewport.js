@@ -9,16 +9,21 @@
 
   function initFabricCanvas() {
     const canvasEl = document.getElementById('fabricCanvas');
+    fabric.devicePixelRatio = window.devicePixelRatio || 1;
     state.canvas = new fabric.Canvas(canvasEl, {
       width: 1920,
       height: 1080,
       backgroundColor: '#121214',
       preserveObjectStacking: true,
+      enableRetinaScaling: true,
       selection: true,
       fireRightClick: true,
       stopContextMenu: true,
     });
 
+    // Отключаем кэширование объектов в низком разрешении, чтобы векторный текст
+    // в группах (графики, таблицы, курсоры) всегда рендерился чётко при любом зуме и DPI.
+    fabric.Object.prototype.objectCaching = false;
     fabric.Object.prototype.transparentCorners = false;
     fabric.Object.prototype.cornerColor = '#00E5FF';
     fabric.Object.prototype.cornerStrokeColor = '#FFFFFF';
@@ -277,6 +282,7 @@
     const scaledW = Math.round(origW * newZoom);
     const scaledH = Math.round(origH * newZoom);
 
+    fabric.devicePixelRatio = window.devicePixelRatio || 1;
     state.canvas.setDimensions({
       width: scaledW,
       height: scaledH,
@@ -312,6 +318,7 @@
     const scaledW = Math.round(origW * scale);
     const scaledH = Math.round(origH * scale);
 
+    fabric.devicePixelRatio = window.devicePixelRatio || 1;
     state.canvas.setDimensions({
       width: scaledW,
       height: scaledH,

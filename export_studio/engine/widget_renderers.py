@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from matplotlib.ticker import MultipleLocator
+from matplotlib.ticker import FuncFormatter, MultipleLocator
 import matplotlib.pyplot as plt
 
 from export_studio.dto import (
@@ -73,10 +73,12 @@ class PlotWidgetRenderer:
     def render(self, ctx: RenderContext, widget: WidgetConfig) -> None:
         x, y, w, h = widget.rect
         inner_pad = int(widget.style.get("inner_pad", 8))
+        title_sz = int(widget.style.get("title_font_size", 18))
+        top_offset = max(42, title_sz + 22) if widget.title else inner_pad
         plot_x = x + inner_pad
-        plot_y = y + (26 if widget.title else inner_pad)
+        plot_y = y + top_offset
         plot_w = max(10, w - 2 * inner_pad)
-        plot_h = max(10, h - (inner_pad + (26 if widget.title else inner_pad)))
+        plot_h = max(10, h - inner_pad - top_offset)
 
         spec = PlotSpec.from_binding(widget.binding)
         traces: List[TraceData] = [
@@ -85,8 +87,7 @@ class PlotWidgetRenderer:
 
         fig = Figure(figsize=(plot_w / ctx.dpi, plot_h / ctx.dpi), dpi=ctx.dpi)
         try:
-            fig.patch.set_facecolor(ctx.palette.plot_bg)
-            fig.patch.set_alpha(1.0)
+            fig.patch.set_alpha(0.0)
 
             ax = fig.add_subplot(111)
             ax.set_facecolor(ctx.palette.plot_bg)
@@ -95,8 +96,14 @@ class PlotWidgetRenderer:
                 spine.set_color(ctx.palette.plot_spine)
                 spine.set_linewidth(0.8)
 
-            axis_font_size = float(widget.style.get("axis_font_size", 9))
-            ax.tick_params(colors=ctx.palette.text_secondary, labelsize=axis_font_size)
+            axis_px = float(widget.style.get("axis_font_size", 14))
+            px_to_pt = 72.0 / max(72, ctx.dpi)
+            axis_pt = max(6.0, axis_px * px_to_pt)
+            axis_bold = widget.style.get("axis_bold", True)
+            ax.tick_params(colors=ctx.palette.text_secondary, labelsize=axis_pt)
+            if axis_bold:
+                for lbl in ax.get_xticklabels() + ax.get_yticklabels():
+                    lbl.set_fontweight("bold")
 
             if spec.show_grid:
                 ax.grid(
@@ -141,27 +148,48 @@ class PlotWidgetRenderer:
 
             self._apply_limits(ax, spec, traces, ctx.auto_y_limits_fn)
 
-            if spec.show_labels and traces:
+            if traces:
                 first_t = traces[0]
-                ax.set_xlabel(
-                    first_t.x_label + (f" ({first_t.x_unit})" if first_t.x_unit else ""),
-                    color=ctx.palette.text_secondary,
-                    fontsize=axis_font_size,
-                )
-                ax.set_ylabel(
-                    first_t.y_label + (f" ({first_t.y_unit})" if first_t.y_unit else ""),
-                    color=ctx.palette.text_secondary,
-                    fontsize=axis_font_size,
-                )
+                is_freq_x = first_t.trace_type == TraceType.FREQUENCY_DOMAIN or first_t.x_unit in ("Гц", "Hz")
+                x_unit = first_t.x_unit or ("Гц" if is_freq_x else "с")
+                y_unit = first_t.y_unit or "В"
 
-            self._draw_cursors(ax, spec, ctx.snapshot)
+                def _fmt_x(val, _pos):
+                    if not is_log_x and abs(val) < 1e-12:
+                        return "0"
+                    return format_freq_si(val) if is_freq_x else format_time_si(val)
+
+                def _fmt_y(val, _pos):
+                    if abs(val) < 1e-12:
+                        return f"0 {y_unit}"
+                    return format_voltage_si(val, y_unit)
+
+                ax.xaxis.set_major_formatter(FuncFormatter(_fmt_x))
+                ax.yaxis.set_major_formatter(FuncFormatter(_fmt_y))
+
+                if spec.show_labels:
+                    ax.set_xlabel(
+                        first_t.x_label + (f" [{x_unit}]" if x_unit else ""),
+                        color=ctx.palette.text_secondary,
+                        fontsize=axis_pt,
+                        fontweight="bold",
+                    )
+                    ax.set_ylabel(
+                        first_t.y_label + (f" [{y_unit}]" if y_unit else ""),
+                        color=ctx.palette.text_secondary,
+                        fontsize=axis_pt,
+                        fontweight="bold",
+                    )
+
+            self._draw_cursors(ax, spec, ctx.snapshot, px_to_pt)
 
             if spec.show_legend and traces:
+                leg_pt = max(6.0, min(14.0, axis_px) * px_to_pt)
                 leg = ax.legend(
                     loc="upper right",
                     facecolor=ctx.palette.bg_widget,
                     edgecolor=ctx.palette.border_widget,
-                    fontsize=8,
+                    fontsize=leg_pt,
                 )
                 for text in leg.get_texts():
                     text.set_color(ctx.palette.text_primary)
@@ -212,22 +240,25 @@ class PlotWidgetRenderer:
                     pass
 
     @staticmethod
-    def _draw_cursors(ax, spec: PlotSpec, snapshot: ExportDataSnapshot) -> None:
+    def _draw_cursors(ax, spec: PlotSpec, snapshot: ExportDataSnapshot, px_to_pt: float = 0.5) -> None:
         c_spec = spec.cursors
+        badge_pt = max(6.0, 11.0 * px_to_pt)
         if c_spec.mode != "OFF":
             if c_spec.mode in ("X", "XY"):
                 ax.axvline(c_spec.x1, color=c_spec.color, linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
                 ax.axvline(c_spec.x2, color=c_spec.color, linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
                 y_limits = ax.get_ylim()
-                ax.text(c_spec.x1, y_limits[1], " X1", color=c_spec.color, fontsize=8, va="top", ha="left")
-                ax.text(c_spec.x2, y_limits[1], " X2", color=c_spec.color, fontsize=8, va="top", ha="left")
+                badge_style = dict(boxstyle="round,pad=0.22", facecolor=c_spec.color, edgecolor="none")
+                ax.text(c_spec.x1, y_limits[1], "X1", color="#000000", fontsize=badge_pt, fontweight="bold", va="top", ha="center", bbox=badge_style)
+                ax.text(c_spec.x2, y_limits[1], "X2", color="#000000", fontsize=badge_pt, fontweight="bold", va="top", ha="center", bbox=badge_style)
 
             if c_spec.mode in ("Y", "XY"):
-                ax.axhline(c_spec.y1, color=c_spec.color, linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
-                ax.axhline(c_spec.y2, color=c_spec.color, linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
+                ax.axhline(c_spec.y1, color="#FF00FF", linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
+                ax.axhline(c_spec.y2, color="#FF00FF", linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
                 x_limits = ax.get_xlim()
-                ax.text(x_limits[1], c_spec.y1, " Y1 ", color=c_spec.color, fontsize=8, va="bottom", ha="right")
-                ax.text(x_limits[1], c_spec.y2, " Y2 ", color=c_spec.color, fontsize=8, va="bottom", ha="right")
+                y_badge_style = dict(boxstyle="round,pad=0.22", facecolor="#FF00FF", edgecolor="none")
+                ax.text(x_limits[0], c_spec.y1, "Y1", color="#000000", fontsize=badge_pt, fontweight="bold", va="center", ha="left", bbox=y_badge_style)
+                ax.text(x_limits[0], c_spec.y2, "Y2", color="#000000", fontsize=badge_pt, fontweight="bold", va="center", ha="left", bbox=y_badge_style)
 
         elif spec.show_cursors:
             for cursor in snapshot.cursors.values():
@@ -257,7 +288,7 @@ class TextWidgetRenderer:
     def render(self, ctx: RenderContext, widget: WidgetConfig) -> None:
         x, y, w, h = widget.rect
         spec = TextSpec.from_binding(widget.binding, fallback_title=widget.title)
-        raw_text = spec.template_string
+        raw_text = widget.style.get("text") if widget.binding.get("template_string") is None and widget.style.get("text") is not None else spec.template_string
 
         def repl(match):
             key = match.group(1).strip()
@@ -265,14 +296,14 @@ class TextWidgetRenderer:
 
         text = re.sub(r"\{([^}]+)\}", repl, raw_text)
 
-        font_size = int(widget.style.get("font_size", 14))
-        font_bold = bool(widget.style.get("font_bold", False))
-        font_color = widget.style.get("color", ctx.palette.text_primary)
-        align = widget.style.get("align", "left")
-        pad = int(widget.style.get("pad", 10))
+        font_size = int(widget.style.get("font_size", 18))
+        font_bold = (widget.style.get("font_weight") == "bold") or bool(widget.style.get("font_bold", False))
+        font_color = widget.style.get("text_color") or widget.style.get("color", ctx.palette.text_primary)
+        align = widget.style.get("alignment") or widget.style.get("align", "left")
+        pad = int(widget.style.get("pad", 0))
 
         font = ctx.get_font(font_size, font_bold)
-        line_height = int(font_size * 1.3)
+        line_height = int(font_size * 1.25)
         curr_y = y + pad
 
         for line in text.split("\n"):
@@ -295,14 +326,16 @@ class MathWidgetRenderer:
     def render(self, ctx: RenderContext, widget: WidgetConfig) -> None:
         x, y, w, h = widget.rect
         spec = MathSpec.from_binding(widget.binding)
-        latex_str = spec.latex
-        font_size = int(widget.style.get("font_size", 16))
+        latex_str = widget.style.get("formula") or spec.latex
+        font_size = int(widget.style.get("font_size", 22))
         color = widget.style.get("color", ctx.palette.text_primary)
 
         if not latex_str.startswith("$"):
             latex_str = f"${latex_str}$"
 
-        fig = Figure(figsize=(max(1.0, w / 100), max(0.5, h / 100)), dpi=120)
+        content_top = 28 if widget.title else 8
+        avail_h = max(20, h - content_top - 8)
+        fig = Figure(figsize=(max(1.0, (w - 16) / 100), max(0.5, avail_h / 100)), dpi=120)
         try:
             fig.patch.set_alpha(0.0)
             ax = fig.add_subplot(111)
@@ -320,8 +353,8 @@ class MathWidgetRenderer:
                 math_img = math_img.crop(bbox)
 
             mw, mh = math_img.size
-            if mw > 0 and mh > 0 and (mw > w - 16 or mh > h - 16):
-                scale = min(max(1, w - 16) / mw, max(1, h - 16) / mh)
+            if mw > 0 and mh > 0 and (mw > w - 16 or mh > avail_h):
+                scale = min(max(1, w - 16) / mw, max(1, avail_h) / mh)
                 math_img = math_img.resize(
                     (max(1, int(mw * scale)), max(1, int(mh * scale))),
                     Image.Resampling.LANCZOS,
@@ -329,7 +362,7 @@ class MathWidgetRenderer:
                 mw, mh = math_img.size
 
             paste_x = x + (w - mw) // 2
-            paste_y = y + (h - mh) // 2
+            paste_y = y + content_top + (avail_h - mh) // 2
             ctx.master_img.paste(math_img, (paste_x, paste_y), math_img)
         except Exception:
             # Резервная текстовая отрисовка при синтаксической ошибке LaTeX
@@ -410,7 +443,7 @@ class MetricsTableWidgetRenderer:
 
     def render(self, ctx: RenderContext, widget: WidgetConfig) -> None:
         x, y, w, h = widget.rect
-        pad = int(widget.style.get("pad", 10))
+        pad = int(widget.style.get("pad", 12))
         spec = MetricsTableSpec.from_binding(widget.binding)
         fields = spec.fields
 
@@ -432,20 +465,24 @@ class MetricsTableWidgetRenderer:
         if not rows:
             return
 
-        font_sz = int(widget.style.get("font_size", 12))
+        font_sz = int(widget.style.get("font_size", 14))
+        title_sz = int(widget.style.get("title_font_size", 15))
         font_header = ctx.get_font(font_sz, True)
         font_cell = ctx.get_font(font_sz, False)
         font_val = ctx.get_font(font_sz, True)
 
-        start_y = y + (26 if widget.title else pad)
-        row_h = max(20, int(font_sz * 1.9))
-        header_h = max(22, int(font_sz * 2.1))
+        start_y = y + (pad + title_sz + 10 if widget.title else pad)
+        row_h = max(22, int(font_sz * 1.75))
+        header_h = max(24, int(font_sz * 1.9))
 
         ctx.draw.rectangle([x + pad, start_y, x + w - pad, start_y + header_h], fill=ctx.palette.table_header_bg)
-        ctx.draw.text((x + pad + 8, start_y + 5), "Параметр", fill=ctx.palette.table_header_text, font=font_header)
-        ctx.draw.text((x + w - pad - 120, start_y + 5), "Значение", fill=ctx.palette.table_header_text, font=font_header)
+        hdr_text_y = start_y + max(2, (header_h - font_sz) // 2)
+        ctx.draw.text((x + pad + 8, hdr_text_y), "Параметр", fill=ctx.palette.table_header_text, font=font_header)
+        hdr_val_bbox = ctx.draw.textbbox((0, 0), "Значение", font=font_header)
+        hdr_val_w = hdr_val_bbox[2] - hdr_val_bbox[0]
+        ctx.draw.text((x + w - pad - hdr_val_w - 8, hdr_text_y), "Значение", fill=ctx.palette.table_header_text, font=font_header)
 
-        curr_y = start_y + header_h
+        curr_y = start_y + header_h + 2
         is_dark = ctx.palette == get_theme_palette(ThemeMode.DARK)
         for idx, (label, val_text) in enumerate(rows):
             if curr_y + row_h > y + h - pad:
@@ -453,12 +490,13 @@ class MetricsTableWidgetRenderer:
             row_bg = ctx.palette.table_row_alt if idx % 2 == 1 else ctx.palette.bg_widget
             ctx.draw.rectangle([x + pad, curr_y, x + w - pad, curr_y + row_h], fill=row_bg)
 
-            ctx.draw.text((x + pad + 8, curr_y + 4), label, fill=ctx.palette.text_primary, font=font_cell)
+            row_text_y = curr_y + max(2, (row_h - font_sz) // 2)
+            ctx.draw.text((x + pad + 8, row_text_y), label, fill=ctx.palette.text_primary, font=font_cell)
 
             bbox = ctx.draw.textbbox((0, 0), val_text, font=font_val)
             val_w = bbox[2] - bbox[0]
             val_color = "#00E5FF" if is_dark else ctx.palette.text_primary
-            ctx.draw.text((x + w - pad - val_w - 12, curr_y + 4), val_text, fill=val_color, font=font_val)
+            ctx.draw.text((x + w - pad - val_w - 8, row_text_y), val_text, fill=val_color, font=font_val)
 
             curr_y += row_h
 
@@ -468,7 +506,7 @@ class CursorInfoWidgetRenderer:
 
     def render(self, ctx: RenderContext, widget: WidgetConfig) -> None:
         x, y, w, h = widget.rect
-        pad = int(widget.style.get("pad", 10))
+        pad = int(widget.style.get("pad", 16))
         spec = CursorInfoSpec.from_binding(widget.binding)
         target_plot_id = spec.plot_id
 
@@ -479,22 +517,18 @@ class CursorInfoWidgetRenderer:
                     target_plot = tw
                     break
 
-        curr_y = y + (26 if widget.title else pad)
-        info_sz = int(widget.style.get("font_size", 11))
-        title_sz = int(widget.style.get("title_font_size", 11))
-        font_header = ctx.get_font(title_sz, True)
-        font_label = ctx.get_font(info_sz, False)
-        font_val = ctx.get_font(info_sz, True)
-        accent_color = "#00E5FF" if ctx.palette == get_theme_palette(ThemeMode.DARK) else "#0284C7"
+        info_sz = int(widget.style.get("font_size", 16))
+        title_sz = int(widget.style.get("title_font_size", 15))
+        curr_y = y + (14 + title_sz + 10 if widget.title else 14)
+        font_line = ctx.get_font(info_sz, True)
 
-        lines_to_draw: List[Tuple[str, str, str]] = []
+        lines_to_draw: List[Tuple[str, str]] = []
 
         if target_plot:
             plot_spec = PlotSpec.from_binding(target_plot.binding)
             c_spec = plot_spec.cursors
             c_mode = c_spec.mode
             c_source = c_spec.source or (plot_spec.trace_ids[0] if plot_spec.trace_ids else None)
-            plot_title = target_plot.title or target_plot.widget_id
 
             bound_trace = None
             if c_source and ctx.snapshot.traces:
@@ -507,16 +541,11 @@ class CursorInfoWidgetRenderer:
                 if traces:
                     bound_trace = traces[0]
 
-            source_name = bound_trace.name if bound_trace else (c_source or "CH1")
-            ctx.draw.text(
-                (x + pad, curr_y),
-                f"График: {plot_title[:20]} [{source_name}]",
-                fill=ctx.palette.text_secondary,
-                font=font_header,
-            )
-            curr_y += 20
-
             if c_mode != "OFF":
+                source_name = bound_trace.name if bound_trace else (c_source.upper() if c_source else "CH1")
+                source_color = (bound_trace.color if bound_trace and bound_trace.color else ctx.palette.text_secondary)
+                lines_to_draw.append((f"Канал: {source_name}", source_color))
+
                 is_freq = (bound_trace.trace_type == TraceType.FREQUENCY_DOMAIN) if bound_trace else False
                 has_x = c_mode in ("X", "XY") and spec.show_x
                 has_y = c_mode in ("Y", "XY") and spec.show_y
@@ -553,43 +582,43 @@ class CursorInfoWidgetRenderer:
                         else fmt_x2
                     )
 
-                    lines_to_draw.append(("X1:", val_x1_str, ctx.palette.text_primary))
-                    lines_to_draw.append(("X2:", val_x2_str, ctx.palette.text_primary))
-                    lines_to_draw.append(("ΔX:", fmt_dx, accent_color))
+                    lines_to_draw.append((f"X1: {val_x1_str}", "#00FFFF"))
+                    lines_to_draw.append((f"X2: {val_x2_str}", "#00FFFF"))
+                    lines_to_draw.append((f"ΔX: {fmt_dx}", "#38BDF8"))
                     if not is_freq:
-                        lines_to_draw.append(("1/ΔX:", fmt_inv, accent_color))
+                        lines_to_draw.append((f"1/ΔX: {fmt_inv}", "#38BDF8"))
 
                     if c_mode == "X" and y1_at_x1 is not None and y2_at_x2 is not None:
                         dy_at_x = abs(float(y2_at_x2) - float(y1_at_x1))
-                        lines_to_draw.append(("ΔY:", format_voltage_si(dy_at_x, y_unit), accent_color))
+                        lines_to_draw.append((f"ΔY: {format_voltage_si(dy_at_x, y_unit)}", "#F43F5E"))
 
                 if has_y:
                     y1, y2 = c_spec.y1, c_spec.y2
                     dy = abs(y2 - y1)
                     unit = bound_trace.y_unit if bound_trace and bound_trace.y_unit else "В"
-                    lines_to_draw.append(("Y1:", format_voltage_si(y1, unit), ctx.palette.text_primary))
-                    lines_to_draw.append(("Y2:", format_voltage_si(y2, unit), ctx.palette.text_primary))
-                    lines_to_draw.append(("ΔY:", format_voltage_si(dy, unit), accent_color))
+                    lines_to_draw.append((f"Y1: {format_voltage_si(y1, unit)}", "#FF00FF"))
+                    lines_to_draw.append((f"Y2: {format_voltage_si(y2, unit)}", "#FF00FF"))
+                    lines_to_draw.append((f"ΔY: {format_voltage_si(dy, unit)}", "#F43F5E"))
             elif ctx.snapshot.cursors:
                 for cursor in ctx.snapshot.cursors.values():
                     label = cursor.label or f"{cursor.cursor_id}:"
-                    lines_to_draw.append((label, f"{cursor.value:.4g}", cursor.color))
+                    lines_to_draw.append((f"{label} {cursor.value:.4g}", cursor.color))
             else:
-                lines_to_draw.append(("Курсоры:", "ВЫКЛ", ctx.palette.text_secondary))
+                lines_to_draw.append(("Курсоры не активны", ctx.palette.text_secondary))
         else:
             for cursor in ctx.snapshot.cursors.values():
                 label = cursor.label or f"{cursor.cursor_id}:"
-                lines_to_draw.append((label, f"{cursor.value:.4g}", cursor.color))
+                lines_to_draw.append((f"{label} {cursor.value:.4g}", cursor.color))
 
-        row_h = 22
-        for lbl, val, col in lines_to_draw:
-            if curr_y + row_h > y + h - pad:
+        if not lines_to_draw:
+            lines_to_draw.append(("Курсоры не активны", ctx.palette.text_secondary))
+
+        line_spacing = max(18, round(info_sz * 1.5))
+        for text_line, col in lines_to_draw:
+            if curr_y + line_spacing > y + h - 8:
                 break
-            ctx.draw.text((x + pad + 4, curr_y), lbl, fill=ctx.palette.text_secondary, font=font_label)
-            bbox = ctx.draw.textbbox((0, 0), val, font=font_val)
-            val_w = bbox[2] - bbox[0]
-            ctx.draw.text((x + w - pad - val_w - 6, curr_y), val, fill=col, font=font_val)
-            curr_y += row_h
+            ctx.draw.text((x + pad, curr_y), text_line, fill=col, font=font_line)
+            curr_y += line_spacing
 
 
 class ShapeWidgetRenderer:

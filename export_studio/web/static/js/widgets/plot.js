@@ -227,10 +227,10 @@
 
   function drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg) {
     const { padLeft, padTop, plotW, plotH } = geom;
-    const { axisNameFontSize, fontFamily } = fontCfg;
+    const { axisFontSize, fontFamily } = fontCfg;
 
     let colorIdx = 0;
-    let legendOffset = padLeft + plotW - 10;
+    const legendItems = [];
 
     for (const tid of traceIds) {
       const trace = state.snapshot?.traces?.[tid];
@@ -238,6 +238,7 @@
 
       const tColor = trace.color || pal.trace_colors[colorIdx % pal.trace_colors.length];
       colorIdx++;
+      legendItems.push({ name: trace.name || tid, color: tColor });
 
       const pts = [];
       const xArr = trace.x_data;
@@ -271,14 +272,52 @@
           selectable: false,
         }));
       }
+    }
 
-      const legText = new fabric.Text(trace.name || tid, {
-        left: Math.round(legendOffset), top: Math.round(padTop - axisNameFontSize - 8),
-        fontSize: axisNameFontSize, originX: 'right', fill: tColor,
-        fontFamily, fontWeight: 'bold', selectable: false,
+    // Легенда в правом верхнем углу внутри области графика (как при экспорте)
+    if (legendItems.length > 0) {
+      const legFontSize = Math.max(11, Math.min(14, axisFontSize));
+      const rowH = Math.round(legFontSize * 1.65);
+      const swatchW = 24;
+      const padX = 10;
+      const padY = 8;
+      const maxChars = Math.max(...legendItems.map((it) => it.name.length));
+      const boxW = Math.min(plotW - 24, Math.max(140, Math.round(padX * 2 + swatchW + 10 + maxChars * legFontSize * 0.62)));
+      const boxH = padY * 2 + legendItems.length * rowH;
+      const boxX = Math.round(padLeft + plotW - boxW - 12);
+      const boxY = Math.round(padTop + 12);
+
+      elements.push(new fabric.Rect({
+        left: boxX,
+        top: boxY,
+        width: boxW,
+        height: boxH,
+        fill: pal.bg_card || '#18181B',
+        stroke: pal.border_card || '#27272A',
+        strokeWidth: 1,
+        rx: 4,
+        ry: 4,
+        opacity: 0.92,
+        selectable: false,
+      }));
+
+      legendItems.forEach((it, idx) => {
+        const cy = Math.round(boxY + padY + idx * rowH + rowH / 2);
+        elements.push(new fabric.Line([boxX + padX, cy, boxX + padX + swatchW, cy], {
+          stroke: it.color,
+          strokeWidth: 2.5,
+          selectable: false,
+        }));
+        elements.push(new fabric.Text(it.name, {
+          left: boxX + padX + swatchW + 8,
+          top: cy,
+          originY: 'center',
+          fontSize: legFontSize,
+          fill: pal.text_primary || '#F8FAFC',
+          fontFamily,
+          selectable: false,
+        }));
       });
-      legendOffset -= (trace.name.length * (axisNameFontSize * 0.65) + 28);
-      elements.push(legText);
     }
   }
 

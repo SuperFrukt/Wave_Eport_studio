@@ -290,8 +290,6 @@ html, body {
 #fabricCanvas,
 .lower-canvas,
 .upper-canvas {
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: crisp-edges;
   text-rendering: geometricPrecision;
   -webkit-font-smoothing: antialiased;
 }

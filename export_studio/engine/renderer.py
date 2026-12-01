@@ -110,7 +110,9 @@ class StudioRenderer:
         palette: ThemePalette,
     ) -> None:
         """Отрисовка фоновой плашки виджета со скруглением и рамкой."""
-        if not widget.style.get("show_card", True):
+        # Текстовые виджеты в редакторе рисуются без карточки и заголовка (если show_card не включен явно)
+        default_card = widget.widget_type != WidgetType.TEXT
+        if not widget.style.get("show_card", default_card):
             return
 
         x, y, w, h = widget.rect
@@ -135,22 +137,38 @@ class StudioRenderer:
                 width=border_width,
             )
 
-        if widget.title:
+        if widget.title and widget.widget_type != WidgetType.TEXT:
             is_plot = widget.widget_type == WidgetType.PLOT
-            default_sz = 18 if is_plot else 12
-            default_align = "center" if is_plot else "left"
-            title_sz = int(widget.style.get("title_font_size", default_sz))
-            title_align = widget.style.get("title_align", default_align)
+            is_math = widget.widget_type == WidgetType.MATH
+            if is_math:
+                title_sz = 11
+                title_text = widget.title.upper()
+                title_align = "center"
+                title_color = palette.text_secondary
+                title_y = y + 10
+            elif is_plot:
+                title_sz = int(widget.style.get("title_font_size", 18))
+                title_text = widget.title
+                title_align = widget.style.get("title_align", "center")
+                title_color = palette.text_primary
+                title_y = y + 12
+            else:
+                title_sz = int(widget.style.get("title_font_size", 15))
+                title_text = widget.title
+                title_align = widget.style.get("title_align", "left")
+                title_color = palette.text_secondary
+                title_y = y + 12
+
             font = self.get_font(size=title_sz, bold=True)
-            bbox = draw.textbbox((0, 0), widget.title, font=font)
+            bbox = draw.textbbox((0, 0), title_text, font=font)
             title_w = bbox[2] - bbox[0]
             if title_align == "center":
                 title_x = x + (w - title_w) // 2
             elif title_align == "right":
-                title_x = x + w - title_w - 14
+                title_x = x + w - title_w - 16
             else:
-                title_x = x + 14
-            draw.text((title_x, y + 8), widget.title, fill=palette.text_secondary, font=font)
+                title_x = x + 16
+            draw.text((title_x, title_y), title_text, fill=title_color, font=font)
 
     # -------------------------------------------------------------
     # Методы экспорта в файлы и системный буфер

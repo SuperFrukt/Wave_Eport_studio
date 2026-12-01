@@ -243,34 +243,77 @@
     const color = style.color || pal.trace_colors[1] || '#00E5FF';
     const fontSize = style.font_size || 22;
 
-    let mathHtml = '';
-    try {
-      mathHtml = katex.renderToString(formula, { displayMode: true, throwOnError: false });
-    } catch (e) {
-      mathHtml = `<span style="color:red">Ошибка LaTeX: ${e.message}</span>`;
+    const bg = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h,
+      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
+      selectable: false,
+    });
+    const elements = [bg];
+
+    let contentTop = 8;
+    if (cfg.title) {
+      elements.push(new fabric.Text(String(cfg.title).toUpperCase(), {
+        left: w / 2, top: 10, originX: 'center',
+        fontSize: 11, fontFamily: 'Segoe UI', fontWeight: 'bold',
+        fill: pal.text_secondary, selectable: false,
+      }));
+      contentTop = 28;
     }
 
-    const titleHtml = cfg.title ? `<div style="font-size:11px;font-weight:bold;color:${pal.text_secondary};margin-bottom:6px;text-transform:uppercase;">${cfg.title}</div>` : '';
-
-    const svgContent = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
-        <foreignObject width="100%" height="100%">
-          <div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;background:${pal.bg_card};border:1px solid ${pal.border_card};border-radius:6px;color:${color};font-size:${fontSize}px;box-sizing:border-box;padding:8px;">
-            ${titleHtml}
-            <div>${mathHtml}</div>
-          </div>
-        </foreignObject>
-      </svg>
-    `;
-    const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgContent);
-
-    const img = new fabric.Image.fromURL(svgUrl, (oImg) => {
-      oImg.set({ left: x, top: y, width: w, height: h });
-      oImg.widgetId = cfg.widget_id;
-      oImg.widgetType = cfg.widget_type;
-      oImg.widgetConfig = cfg;
+    const fallbackText = new fabric.Text(formula, {
+      left: w / 2,
+      top: contentTop + Math.max(10, (h - contentTop - 8) / 2),
+      originX: 'center',
+      originY: 'center',
+      fontSize: Math.min(fontSize, 26),
+      fontFamily: 'Cambria Math, Times New Roman, serif',
+      fontStyle: 'italic',
+      fill: color,
+      selectable: false,
     });
-    return img;
+    elements.push(fallbackText);
+
+    const group = new fabric.Group(elements, { left: x, top: y, width: w, height: h });
+
+    // Асинхронно рендерим MathML через KaTeX в HiDPI SVG, не блокируя создание виджета
+    try {
+      const mathml = (typeof katex !== 'undefined' && katex.renderToString)
+        ? katex.renderToString(formula, { displayMode: true, output: 'mathml', throwOnError: false })
+        : '';
+      if (mathml) {
+        const hiDpiScale = Math.max(2, Math.ceil(window.devicePixelRatio || 1));
+        const innerW = Math.max(20, w - 16);
+        const innerH = Math.max(20, h - contentTop - 8);
+        const svgContent = `
+          <svg xmlns="http://www.w3.org/2000/svg" width="${innerW * hiDpiScale}" height="${innerH * hiDpiScale}">
+            <foreignObject width="100%" height="100%">
+              <div xmlns="http://www.w3.org/1999/xhtml" style="transform:scale(${hiDpiScale});transform-origin:0 0;display:flex;align-items:center;justify-content:center;width:${innerW}px;height:${innerH}px;color:${color};font-size:${fontSize}px;font-family:'Cambria Math','Times New Roman',serif;overflow:hidden;">
+                ${mathml}
+              </div>
+            </foreignObject>
+          </svg>
+        `;
+        const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgContent);
+        fabric.util.loadImage(svgUrl, (imgEl) => {
+          if (!imgEl || !imgEl.width || !group.canvas) return;
+          const mathImg = new fabric.Image(imgEl, {
+            left: -w / 2 + 8,
+            top: -h / 2 + contentTop,
+            scaleX: 1 / hiDpiScale,
+            scaleY: 1 / hiDpiScale,
+            selectable: false,
+          });
+          group.remove(fallbackText);
+          group.add(mathImg);
+          group.dirty = true;
+          group.canvas.requestRenderAll();
+        });
+      }
+    } catch (err) {
+      // Оставляем синхронный fallbackText
+    }
+
+    return group;
   }
 
   function syncObjectToTemplate(fabricObj) {
