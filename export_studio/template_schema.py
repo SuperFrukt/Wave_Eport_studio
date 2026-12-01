@@ -237,6 +237,7 @@ class WidgetConfig:
     visible: bool = True                       # Видимость
     title: str = ""                            # Заголовок рамки виджета (если нужен)
     locked: bool = False                       # Защита от перемещения и изменения размеров
+    group_id: Optional[str] = None             # ID логической группы виджетов
     style: Dict[str, Any] = field(default_factory=dict) # Стили (шрифт, цвета, рамка, паддинг)
     binding: Dict[str, Any] = field(default_factory=dict) # Настройки привязки к данным
 
@@ -271,6 +272,7 @@ class WidgetConfig:
             "z_order": self.z_order,
             "visible": self.visible,
             "locked": self.locked,
+            "group_id": self.group_id,
             "title": self.title,
             "style": self.style,
             "binding": self.binding,
@@ -285,6 +287,7 @@ class WidgetConfig:
             z_order=int(d.get("z_order", 0)),
             visible=bool(d.get("visible", True)),
             locked=bool(d.get("locked", False)),
+            group_id=d.get("group_id"),
             title=d.get("title", ""),
             style=d.get("style", {}),
             binding=d.get("binding", {}),

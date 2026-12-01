@@ -1,0 +1,310 @@
+/**
+ * Export Studio — Рендеринг шаблона на Fabric.js и базовых виджетов (text, metrics_table, math)
+ */
+(function () {
+  'use strict';
+
+  const ES = (window.ExportStudio = window.ExportStudio || {});
+  const { state, getPalette } = ES;
+  const { replacePlaceholders } = ES.utils;
+
+  const VARIABLE_LABELS_RU = {
+    'device.vendor': 'Производитель',
+    'device.model': 'Модель прибора',
+    'device.serial': 'Серийный №',
+    'device.firmware': 'Прошивка',
+    'session.title': 'Протокол',
+    'session.operator': 'Оператор',
+    'session.dut': 'Объект (DUT)',
+    'session.notes': 'Примечание',
+    'timestamp': 'Время снимка',
+    'date': 'Дата',
+  };
+
+  function applyTemplateToCanvas(template) {
+    state.template = template;
+    const canvasCfg = template.canvas || { width: 1920, height: 1080, theme: 'dark' };
+    state.currentTheme = canvasCfg.theme || 'dark';
+    state.gridSnap = canvasCfg.grid_snap !== false;
+    state.gridSize = canvasCfg.grid_size || 20;
+
+    const pal = getPalette(state.currentTheme);
+    ES.updateCanvasDimensions(canvasCfg.width, canvasCfg.height);
+    ES.viewport.updateGridDisplay();
+
+    ES.cursors.removeAllPlotCursors();
+    state.canvas.clear();
+    state.canvas.backgroundColor = pal.bg_canvas;
+
+    const sorted = [...(template.widgets || [])].sort((a, b) => (a.z_order || 0) - (b.z_order || 0));
+    for (const w of sorted) {
+      if (w.visible !== false) {
+        createFabricWidget(w);
+      }
+    }
+
+    state.canvas.renderAll();
+    ES.updateThemeSelectorUI();
+  }
+
+  function createFabricWidget(widgetConfig) {
+    const pal = getPalette(state.currentTheme);
+    const [x, y, w, h] = widgetConfig.rect;
+    let fabricObj = null;
+
+    switch (widgetConfig.widget_type) {
+      case 'text':
+        fabricObj = createTextWidget(widgetConfig, pal);
+        break;
+      case 'math':
+        fabricObj = createMathWidget(widgetConfig, pal);
+        break;
+      case 'plot':
+        fabricObj = ES.plot.createPlotWidget(widgetConfig, pal);
+        break;
+      case 'metrics_table':
+        fabricObj = createMetricsTableWidget(widgetConfig, pal);
+        break;
+      case 'cursor_info':
+        fabricObj = ES.cursors.createCursorInfoWidget(widgetConfig, pal);
+        break;
+      default:
+        fabricObj = new fabric.Rect({
+          left: x, top: y, width: w, height: h,
+          fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
+        });
+        break;
+    }
+
+    if (fabricObj) {
+      fabricObj.widgetId = widgetConfig.widget_id;
+      fabricObj.widgetType = widgetConfig.widget_type;
+      fabricObj.widgetConfig = widgetConfig;
+      fabricObj._prevLeft = x;
+      fabricObj._prevTop = y;
+
+      if (widgetConfig.locked) {
+        fabricObj.set({
+          lockMovementX: true,
+          lockMovementY: true,
+          lockScalingX: true,
+          lockScalingY: true,
+          lockRotation: true,
+          hasControls: false,
+          hoverCursor: 'not-allowed',
+        });
+      }
+
+      state.canvas.add(fabricObj);
+
+      if (widgetConfig.widget_type === 'plot') {
+        ES.cursors.createPlotCursors(widgetConfig, fabricObj, pal);
+      }
+    }
+  }
+
+  function createTextWidget(cfg, pal) {
+    const [x, y, w] = cfg.rect;
+    const style = cfg.style || {};
+    const rawText = cfg.binding?.template_string ?? style.text ?? 'Новый текст';
+    const displayText = replacePlaceholders(rawText);
+
+    const textbox = new fabric.Textbox(displayText, {
+      left: x, top: y, width: w,
+      fontSize: style.font_size || 18,
+      fill: style.text_color || pal.text_primary,
+      fontFamily: style.font_family || 'Segoe UI',
+      fontWeight: style.font_weight || 'normal',
+      textAlign: style.alignment || 'left',
+      splitByGrapheme: false,
+      editable: true,
+    });
+
+    textbox.on('changed', () => {
+      cfg.style = cfg.style || {};
+      cfg.style.text = textbox.text;
+      cfg.binding = cfg.binding || {};
+      cfg.binding.template_string = textbox.text;
+      ES.saveUndoState();
+    });
+
+    return textbox;
+  }
+
+  function resolveMetricsTableRows(cfg) {
+    const hasExplicitFields = Array.isArray(cfg.binding?.fields);
+    const fields = hasExplicitFields ? cfg.binding.fields : [];
+    const metrics = state.snapshot?.metrics || {};
+    const vars = state.snapshot?.variables || {};
+    const rows = [];
+
+    if (hasExplicitFields) {
+      for (const key of fields) {
+        if (metrics[key]) {
+          const m = metrics[key];
+          const lbl = m.channel_or_source ? `${m.title} (${m.channel_or_source})` : m.title;
+          rows.push({ key, label: lbl, value: m.formatted_value });
+        } else if (vars[key] !== undefined) {
+          rows.push({ key, label: VARIABLE_LABELS_RU[key] || key, value: String(vars[key]) });
+        }
+      }
+    } else {
+      for (const [key, m] of Object.entries(metrics)) {
+        const lbl = m.channel_or_source ? `${m.title} (${m.channel_or_source})` : m.title;
+        rows.push({ key, label: lbl, value: m.formatted_value });
+      }
+    }
+    return rows;
+  }
+
+  function createMetricsTableWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const style = cfg.style || {};
+    const pad = style.pad || 12;
+    const fontSize = style.font_size || 14;
+    const titleFontSize = style.title_font_size || 15;
+    const fontFamily = style.font_family || 'Segoe UI';
+
+    const bg = new fabric.Rect({
+      left: 0, top: 0, width: w, height: h,
+      fill: pal.bg_card, stroke: pal.border_card, strokeWidth: 1, rx: 6, ry: 6,
+    });
+    const elements = [bg];
+
+    let currY = pad;
+    if (cfg.title) {
+      elements.push(new fabric.Text(cfg.title, {
+        left: pad + 2, top: currY, fontSize: titleFontSize,
+        fontFamily, fontWeight: 'bold', fill: pal.text_secondary,
+        selectable: false,
+      }));
+      currY += titleFontSize + 10;
+    }
+
+    const rows = resolveMetricsTableRows(cfg);
+    const headerH = Math.max(24, Math.round(fontSize * 1.9));
+    const rowH = Math.max(22, Math.round(fontSize * 1.75));
+    const innerW = Math.max(40, w - 2 * pad);
+
+    if (rows.length === 0) {
+      elements.push(new fabric.Text('Нет выбранных полей (выберите в инспекторе справа)', {
+        left: pad + 4, top: currY + 8, fontSize,
+        fontFamily, fill: pal.text_secondary, selectable: false,
+      }));
+      return new fabric.Group(elements, { left: x, top: y, width: w, height: h });
+    }
+
+    elements.push(new fabric.Rect({
+      left: pad, top: currY, width: innerW, height: headerH,
+      fill: pal.grid_major || '#1E293B', rx: 3, ry: 3, selectable: false,
+    }));
+    elements.push(new fabric.Text('Параметр', {
+      left: pad + 8, top: currY + Math.round((headerH - fontSize) / 2),
+      fontSize, fontFamily, fontWeight: 'bold',
+      fill: pal.text_secondary, selectable: false,
+    }));
+    elements.push(new fabric.Text('Значение', {
+      left: pad + innerW - 8, top: currY + Math.round((headerH - fontSize) / 2),
+      originX: 'right', fontSize, fontFamily, fontWeight: 'bold',
+      fill: pal.text_secondary, selectable: false,
+    }));
+    currY += headerH + 2;
+
+    const valColor = state.currentTheme === 'dark' ? '#00E5FF' : pal.text_primary;
+    rows.forEach((row, idx) => {
+      if (currY + rowH > h - pad) return;
+      if (idx % 2 === 1) {
+        elements.push(new fabric.Rect({
+          left: pad, top: currY, width: innerW, height: rowH,
+          fill: 'rgba(148, 163, 184, 0.08)', selectable: false,
+        }));
+      }
+      const textTop = currY + Math.round((rowH - fontSize) / 2);
+      elements.push(new fabric.Text(String(row.label), {
+        left: pad + 8, top: textTop,
+        fontSize, fontFamily, fill: pal.text_primary,
+        selectable: false,
+      }));
+      elements.push(new fabric.Text(String(row.value), {
+        left: pad + innerW - 8, top: textTop, originX: 'right',
+        fontSize, fontFamily, fontWeight: 'bold',
+        fill: valColor, selectable: false,
+      }));
+      currY += rowH;
+    });
+
+    return new fabric.Group(elements, { left: x, top: y, width: w, height: h });
+  }
+
+  function createMathWidget(cfg, pal) {
+    const [x, y, w, h] = cfg.rect;
+    const style = cfg.style || {};
+    const formula = style.formula || 'y(t) = A \\sin(\\omega t + \\varphi)';
+    const color = style.color || pal.trace_colors[1] || '#00E5FF';
+    const fontSize = style.font_size || 22;
+
+    let mathHtml = '';
+    try {
+      mathHtml = katex.renderToString(formula, { displayMode: true, throwOnError: false });
+    } catch (e) {
+      mathHtml = `<span style="color:red">Ошибка LaTeX: ${e.message}</span>`;
+    }
+
+    const titleHtml = cfg.title ? `<div style="font-size:11px;font-weight:bold;color:${pal.text_secondary};margin-bottom:6px;text-transform:uppercase;">${cfg.title}</div>` : '';
+
+    const svgContent = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+        <foreignObject width="100%" height="100%">
+          <div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;background:${pal.bg_card};border:1px solid ${pal.border_card};border-radius:6px;color:${color};font-size:${fontSize}px;box-sizing:border-box;padding:8px;">
+            ${titleHtml}
+            <div>${mathHtml}</div>
+          </div>
+        </foreignObject>
+      </svg>
+    `;
+    const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgContent);
+
+    const img = new fabric.Image.fromURL(svgUrl, (oImg) => {
+      oImg.set({ left: x, top: y, width: w, height: h });
+      oImg.widgetId = cfg.widget_id;
+      oImg.widgetType = cfg.widget_type;
+      oImg.widgetConfig = cfg;
+    });
+    return img;
+  }
+
+  function syncObjectToTemplate(fabricObj) {
+    if (!fabricObj || !fabricObj.widgetId || !state.template) return;
+    const w = state.template.widgets.find(item => item.widget_id === fabricObj.widgetId);
+    if (!w) return;
+
+    w.rect = [
+      Math.round(fabricObj.left),
+      Math.round(fabricObj.top),
+      Math.round(fabricObj.width * (fabricObj.scaleX || 1)),
+      Math.round(fabricObj.height * (fabricObj.scaleY || 1)),
+    ];
+  }
+
+  function recalcZOrders() {
+    const objs = state.canvas.getObjects();
+    objs.forEach((o, index) => {
+      if (o.widgetId && state.template) {
+        const w = state.template.widgets.find(item => item.widget_id === o.widgetId);
+        if (w) w.z_order = index;
+      }
+    });
+  }
+
+  ES.widgets = {
+    VARIABLE_LABELS_RU,
+    applyTemplateToCanvas,
+    createFabricWidget,
+    createTextWidget,
+    resolveMetricsTableRows,
+    createMetricsTableWidget,
+    createMathWidget,
+    syncObjectToTemplate,
+    recalcZOrders,
+  };
+})();

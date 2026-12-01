@@ -54,11 +54,15 @@ class StudioBridgeApi:
         template: Optional[LayoutTemplate] = None,
         renderer: Optional[StudioRenderer] = None,
         window: Optional[Any] = None,
+        ui_layout_path: Optional[str] = None,
     ):
         self.snapshot = snapshot
         self.template = copy.deepcopy(template or create_standard_scope_preset())
         self.renderer = renderer or StudioRenderer()
         self._webview_window = window
+        self.ui_layout_path = ui_layout_path or os.path.join(
+            os.path.expanduser("~"), ".export_studio", "ui_layout.json"
+        )
 
     def set_window(self, window: Any) -> None:
         """Сохранение ссылки на окно pywebview для диалогов."""
@@ -285,4 +289,46 @@ class StudioBridgeApi:
             return {"ymin": ymin, "ymax": ymax, "step": step}
         except (TypeError, ValueError) as exc:
             return {"success": False, "error": str(exc)}
+
+    # ── 6. КОНФИГУРАЦИЯ IDE-ИНТЕРФЕЙСА ──────────────────────────────────────
+
+    def get_ui_layout(self) -> Dict[str, Any]:
+        """Возвращает сохранённую раскладку панелей и тулбара пользователя."""
+        try:
+            if not os.path.exists(self.ui_layout_path):
+                return {"success": True, "layout": None}
+            with open(self.ui_layout_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return {"success": True, "layout": data if isinstance(data, dict) else None}
+        except Exception as e:
+            return {"success": False, "error": str(e), "layout": None}
+
+    def save_ui_layout(self, layout_data: Union[str, Dict[str, Any]]) -> Dict[str, Any]:
+        """Сохраняет раскладку панелей, тулбара, состояние интерфейса и окна в JSON-файл."""
+        try:
+            data = json.loads(layout_data) if isinstance(layout_data, str) else layout_data
+            if not isinstance(data, dict):
+                return {"success": False, "error": "Раскладка должна быть JSON-объектом"}
+
+            # Сохраняем существующие поля (например, window), если они не переданы из JS
+            existing: Dict[str, Any] = {}
+            if os.path.exists(self.ui_layout_path):
+                try:
+                    with open(self.ui_layout_path, "r", encoding="utf-8") as rf:
+                        loaded = json.load(rf)
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                except Exception:
+                    existing = {}
+
+            merged = {**existing, **data}
+            parent_dir = os.path.dirname(self.ui_layout_path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            with open(self.ui_layout_path, "w", encoding="utf-8") as f:
+                json.dump(merged, f, ensure_ascii=False, indent=2)
+            return {"success": True, "path": self.ui_layout_path}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
 

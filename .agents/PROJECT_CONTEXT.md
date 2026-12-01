@@ -17,23 +17,32 @@
 
 ```
 export_studio/
-├── dto.py                # Слой 1: Data Transfer Objects (Снимок данных)
-├── template_schema.py    # Слой 2: JSON-схема шаблонов компоновки
-├── engine/               # Слой 3: Headless-движок рендеринга и пресеты
-│   ├── renderer.py       # StudioRenderer (Pillow + Matplotlib Agg + Mathtext)
-│   ├── themes.py         # Цветовые палитры (Dark, Light, Print B&W, Blueprint)
-│   ├── presets.py        # Готовые шаблоны (Scope, Scope+FFT, GOST)
-│   └── formatters.py     # Инженерное форматирование чисел в СИ (мкс, кГц, В, мВ)
-├── gui/                  # Слой 4: Архитектурный мост и запуск окна
-│   ├── bridge.py         # StudioBridgeApi (Python ↔ pywebview / Fabric.js)
-│   └── editor_window.py  # ExportStudioWindow и open_export_studio()
-└── web/                  # Слой 5: Автономный веб-интерфейс (Offline-First)
-    ├── index.html        # Разметка рабочей среды студии
+├── dto.py                  # Слой 1: Data Transfer Objects (Снимок данных)
+├── template_schema.py      # Слой 2: JSON-схема шаблонов компоновки
+├── engine/                 # Слой 3: Headless-движок рендеринга и пресеты
+│   ├── renderer.py         # StudioRenderer (Pillow + Matplotlib Agg + Mathtext)
+│   ├── widget_renderers.py # Модульные рендереры виджетов
+│   ├── themes.py           # Цветовые палитры (Dark, Light, Print B&W, Blueprint)
+│   ├── presets.py          # Готовые шаблоны (Scope, Scope+FFT, GOST)
+│   ├── formatters.py       # Инженерное форматирование чисел в СИ (мкс, кГц, В, мВ)
+│   ├── signal_scale.py     # Расчёт авто-пределов осей и парсинг СИ-значений
+│   └── clipboard.py        # Адаптер буфера обмена Windows (DIB)
+├── gui/                    # Слой 4: Архитектурный мост и запуск окна
+│   ├── bridge.py           # StudioBridgeApi (Python ↔ pywebview / Fabric.js)
+│   └── editor_window.py    # ExportStudioWindow и open_export_studio()
+└── web/                    # Слой 5: Автономный веб-интерфейс (Offline-First)
+    ├── index.html          # Разметка IDE-оболочки и рабочей среды студии
     └── static/
-        ├── style.css     # Темы и визуальные стили интерфейса
-        ├── app.js        # Холст Fabric.js, курсоры, зум, типографика, инспектор
-        ├── fabric.min.js # Локальная векторная канвас-библиотека
-        └── katex.min.js  # Мгновенный локальный рендеринг формул LaTeX
+        ├── style.css       # Темы, док-панели, многорядный тулбар и стили
+        ├── app.js          # Инициализация редактора, Undo/Redo, связь с мостом
+        ├── js/             # Модульная логика (неймспейс window.ExportStudio)
+        │   ├── core/       # state.js, commands.js
+        │   ├── canvas/     # viewport.js, interactions.js
+        │   ├── widgets/    # common.js, plot.js, cursors.js
+        │   ├── ui/         # menubar.js, toolbar.js, workbench.js, command-palette.js, inspector.js, events.js, panels/
+        │   └── utils/      # si-math.js
+        ├── fabric.min.js   # Локальная векторная канвас-библиотека
+        └── katex.min.js    # Мгновенный локальный рендеринг формул LaTeX
 ```
 
 ---
@@ -59,7 +68,7 @@ export_studio/
   * `METRICS_TABLE`: Сводная таблица параметров сигнала.
   * `CURSOR_INFO`: Информационная плашка курсорных измерений ($X_1, X_2, \Delta X, 1/\Delta X, Y_1, Y_2, \Delta Y$).
   * `SHAPE`: Разделительные плашки и рамки.
-* `WidgetConfig`: ID, тип, прямоугольник `rect=(x, y, w, h)`, `z_order`, видимость, стили и биндинги к данным.
+* `WidgetConfig`: ID, тип, прямоугольник `rect=(x, y, w, h)`, `z_order`, видимость, блокировка `locked`, логическая группа `group_id`, стили и биндинги к данным.
 * `CanvasConfig`: Размеры мастер-холста (по умолчанию 1920×1080), DPI (150-300), тема, цвет фона, шаг сетки `grid_size`.
 * `LayoutTemplate`: Корневой объект шаблона с методами `add_widget()`, `remove_widget()`, `to_json()`, `from_json()`.
 
@@ -97,6 +106,15 @@ export_studio/
     * Индивидуальный выбор шрифта (Inter, JetBrains Mono, Fira Code, Roboto, Arial, Times New Roman, Courier New), размера шрифта, жирности, курсива и цвета.
     * Настройка размера шрифта осей и заголовка для графиков, регулировка выравнивания заголовка (слева, по центру, справа).
   * **Формулы LaTeX:** Мгновенный локальный рендеринг формул через библиотеку `KaTeX` в масштабируемый векторный SVG без обращения к Matplotlib на каждый введенный символ.
+  * **IDE-оболочка и модульный интерфейс (`ui/`):**
+    * **Menu Bar (`menubar.js`):** вкладки *Файл*, *Правка*, *Вид* (управление видимостью групп тулбара и панелей), *Справка*, кнопка `↺ Сбросить вид` и `Command Palette` (`Ctrl+Shift+P`).
+    * **Многорядный тулбар (`toolbar.js`):** группы команд из `ES.commands` свободно перемещаются по оси `X` и между дискретными рядами по оси `Y`, высота панели подстраивается автоматически.
+    * **Док-панели и Activity Bar (`workbench.js`):** док-зоны (`left`, `right`, `bottom`) со вкладками, сплиттерами и откреплением в плавающие окна; встроенные панели — *Свойства* (`inspector.js`), *Слои* (`layers-panel.js`), *Снимок* (`snapshot-panel.js`).
+    * **Сохранение раскладки:** конфигурация доков, позиций групп тулбара, `uiState` (тема, сетка, привязка) и геометрия окна сохраняются в `~/.export_studio/ui_layout.json` через `StudioBridgeApi` (с fallback на `localStorage`).
+  * **Группирование и приоритет выделения (`viewport.js`, `interactions.js`, `inspector.js`):**
+    * Логическое группирование виджетов по `group_id` (`Ctrl+G` / `Ctrl+Shift+G`): 1-й клик выделяет группу, 2-й клик — отдельный виджет внутри группы (с тусклым контуром всей группы); перенос двигает всю группу, а с `Ctrl` — только отдельный виджет.
+    * При выделенном объекте приоритет клика/масштабирования отдаётся ему даже при перекрытии объектами выше по слоям.
+    * Инспектор при выделении группы или `Shift`-выделении отображает только общие свойства (`*` при различиях) и отдельную секцию «Координаты группы».
   * **Undo / Redo & Управление:** Стек истории изменений до 50 шагов (`Ctrl+Z`, `Ctrl+Y`), точное перемещение стрелками клавиатуры, удаление `Delete`, управление Z-порядком (на передний / задний план).
 
 ---

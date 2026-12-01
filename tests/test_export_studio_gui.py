@@ -46,9 +46,12 @@ class TestExportStudioWindow(unittest.TestCase):
             start=MagicMock(),
         )
 
-        win = ExportStudioWindow(snapshot=self.snapshot)
-        with patch.dict(sys.modules, {"webview": mock_webview}):
-            win.run(debug=True)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            win = ExportStudioWindow(snapshot=self.snapshot)
+            win.bridge_api.ui_layout_path = os.path.join(tmpdir, "ui_layout.json")
+            with patch.dict(sys.modules, {"webview": mock_webview}):
+                win.run(debug=True)
 
         mock_webview.create_window.assert_called_once()
         kwargs = mock_webview.create_window.call_args.kwargs

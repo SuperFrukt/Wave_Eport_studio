@@ -20,7 +20,7 @@
 * [`export_studio/gui/editor_window.py`](export_studio/gui/editor_window.py): Точка входа графического редактора `ExportStudioWindow` и `open_export_studio()` с запуском нативного окна через `pywebview` (с fallback на Tkinter).
 * [`export_studio/web/`](export_studio/web/): Автономный локальный веб-интерфейс студии (Offline-First, без внешних CDN):
   * `index.html` и `static/style.css`: разметка и стили студии;
-  * `static/app.js`: логика холста Fabric.js, масштабирование, привязка к сетке, направляющие Smart Guides, интерактивные курсоры и инспектор свойств;
+  * `static/app.js` и `static/js/`: модульная логика холста Fabric.js и IDE-оболочки (`core/state.js`, `core/commands.js`, `utils/si-math.js`, `canvas/viewport.js`, `canvas/interactions.js`, `widgets/common.js`, `widgets/plot.js`, `widgets/cursors.js`, `ui/menubar.js`, `ui/toolbar.js`, `ui/command-palette.js`, `ui/workbench.js`, `ui/inspector.js`, `ui/events.js`, `ui/panels/layers-panel.js`, `ui/panels/snapshot-panel.js`) через общий неймспейс `window.ExportStudio` (без сборщика и ES Modules для совместимости с `file://`);
   * `static/fabric.min.js`, `static/katex.min.js`, `static/katex.min.css`, `static/fonts/`: локальные вендорные библиотеки.
 * [`tests/`](tests/): Набор модульных тестов `unittest` (всегда держим в 100% рабочем состоянии).
 

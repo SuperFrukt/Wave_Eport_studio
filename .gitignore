@@ -19,7 +19,8 @@ htmlcov/
 .vscode/
 .idea/
 *.swp
-*.swo
+*.
+.claude
 
 # Output / Exported files (test runs)
 *.png

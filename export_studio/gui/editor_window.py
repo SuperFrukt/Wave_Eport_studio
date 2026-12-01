@@ -212,14 +212,61 @@ class ExportStudioWindow:
         self.bridge_api.snapshot = self.snapshot
         self.bridge_api.template = self.template
 
-        window = webview.create_window(
-            title=self.WINDOW_TITLE,
-            url=index_path,
-            js_api=self.bridge_api,
-            width=1400,
-            height=880,
-            min_size=(1050, 680),
-        )
+        win_width = 1400
+        win_height = 880
+        win_x = None
+        win_y = None
+        saved_res = self.bridge_api.get_ui_layout()
+        saved_win = (saved_res.get("layout") or {}).get("window") if isinstance(saved_res, dict) else None
+        if isinstance(saved_win, dict):
+            raw_w = int(saved_win.get("width") or 1400)
+            raw_h = int(saved_win.get("height") or 880)
+            if raw_w >= 320 and raw_h >= 240:
+                win_width = max(1050, raw_w)
+                win_height = max(680, raw_h)
+            if isinstance(saved_win.get("x"), (int, float)) and isinstance(saved_win.get("y"), (int, float)):
+                cand_x = int(saved_win["x"])
+                cand_y = int(saved_win["y"])
+                # Защита от координат свёрнутого окна в Windows (например, -25600 / -32000)
+                if -2000 <= cand_x <= 10000 and -2000 <= cand_y <= 10000:
+                    win_x = cand_x
+                    win_y = cand_y
+
+        create_kwargs: dict[str, Any] = {
+            "title": self.WINDOW_TITLE,
+            "url": index_path,
+            "js_api": self.bridge_api,
+            "width": win_width,
+            "height": win_height,
+            "min_size": (1050, 680),
+        }
+        if win_x is not None and win_y is not None:
+            create_kwargs["x"] = win_x
+            create_kwargs["y"] = win_y
+
+        window = webview.create_window(**create_kwargs)
+
+        def _on_closing() -> None:
+            try:
+                w = int(window.width)
+                h = int(window.height)
+                x = int(window.x)
+                y = int(window.y)
+                if w >= 320 and h >= 240 and -2000 <= x <= 10000 and -2000 <= y <= 10000:
+                    self.bridge_api.save_ui_layout({
+                        "window": {
+                            "width": w,
+                            "height": h,
+                            "x": x,
+                            "y": y,
+                        }
+                    })
+            except Exception:
+                pass
+
+        if hasattr(window, "events") and hasattr(window.events, "closing"):
+            window.events.closing += _on_closing
+
         self.bridge_api.set_window(window)
         self.webview_window = window
         webview.start(debug=debug)

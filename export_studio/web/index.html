@@ -20,103 +20,82 @@
 </head>
 <body class="theme-dark">
   <div class="app-container">
-    <!-- ВЕРХНЯЯ ПАНЕЛЬ ИНСТРУМЕНТОВ (TOOLBAR) -->
-    <header class="app-header">
-      <div class="toolbar-section logo-section">
+    <!-- ОСНОВНАЯ ПАНЕЛЬ ВКЛАДОК (MENU BAR: Файл, Правка, Вид, Справка) -->
+    <nav class="app-menubar" id="appMenuBar">
+      <div class="menubar-brand">
         <div class="logo-badge">⚡ ES</div>
-        <div class="logo-title">
-          <span class="logo-text">Export Studio</span>
-          <span class="logo-sub">Fabric.js + KaTeX</span>
+        <span class="logo-text">Export Studio</span>
+      </div>
+      <div class="menubar-tabs"></div>
+      <div class="menubar-right">
+        <button type="button" class="menubar-palette-btn" id="btnResetLayout" onclick="window.ExportStudio?.commands?.execute?.('view.reset_layout')" title="Сбросить расположение панелей и тулбара">↺ Сбросить вид</button>
+        <button type="button" class="menubar-palette-btn" onclick="window.ExportStudio?.commandPalette?.open?.()" title="Палитра команд (Ctrl+Shift+P)">⌘ Команды (Ctrl+Shift+P)</button>
+      </div>
+    </nav>
+
+    <!-- ВЕРХНЯЯ МНОГОРЯДНАЯ ПАНЕЛЬ ИНСТРУМЕНТОВ -->
+    <header class="app-toolbar-area" id="appHeader">
+      <div id="toolbarRowsContainer" class="toolbar-rows-container"></div>
+      <div id="toolbarHiddenStorage" style="display:none">
+        <div id="presetThemeControls" class="toolbar-preset-controls">
+          <div class="control-group">
+            <label for="selectPreset">Шаблон:</label>
+            <select id="selectPreset" class="app-select">
+              <option value="preset_standard_scope">Стандартный (Dark)</option>
+              <option value="preset_scope_and_spectrum">Осциллограмма + Спектр</option>
+              <option value="preset_gost_print">Печатный ГОСТ (Светлый)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="selectTheme">Тема:</label>
+            <select id="selectTheme" class="app-select">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="print_bw">Print B&amp;W</option>
+              <option value="blueprint">Blueprint</option>
+            </select>
+          </div>
         </div>
-      </div>
-
-      <div class="toolbar-divider"></div>
-
-      <!-- Выбор шаблона и темы -->
-      <div class="toolbar-section">
-        <div class="control-group">
-          <label for="selectPreset">Шаблон:</label>
-          <select id="selectPreset" class="app-select">
-            <option value="preset_standard_scope">Стандартный (Dark)</option>
-            <option value="preset_scope_and_spectrum">Осциллограмма + Спектр</option>
-            <option value="preset_gost_print">Печатный ГОСТ (Светлый)</option>
-          </select>
-        </div>
-
-        <div class="control-group">
-          <label for="selectTheme">Тема:</label>
-          <select id="selectTheme" class="app-select">
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-            <option value="print_bw">Print B&W</option>
-            <option value="blueprint">Blueprint</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="toolbar-divider"></div>
-
-      <!-- Кнопки добавления виджетов -->
-      <div class="toolbar-section add-widgets-section">
-        <button id="btnAddPlot" class="btn btn-secondary" title="Добавить блок графика">+ График</button>
-        <button id="btnAddText" class="btn btn-secondary" title="Добавить текстовый блок с автопереносом">+ Текст</button>
-        <button id="btnAddMath" class="btn btn-secondary" title="Добавить математическую формулу LaTeX">+ Формула</button>
-        <button id="btnAddMetricsTable" class="btn btn-secondary" title="Добавить таблицу параметров и метаданных">+ Таблица</button>
-        <button id="btnAddCursorInfo" class="btn btn-secondary" title="Добавить плашку измерений курсоров">+ Курсоры</button>
-      </div>
-
-      <div class="toolbar-divider"></div>
-
-      <!-- История действий (Undo / Redo / Clipboard / Grid / Align) -->
-      <div class="toolbar-section history-section">
-        <button id="btnUndo" class="btn btn-icon" title="Отмена действия (Ctrl+Z)">↩</button>
-        <button id="btnRedo" class="btn btn-icon" title="Повтор действия (Ctrl+Y)">↪</button>
-        <div class="toolbar-divider"></div>
-        <button id="btnCopyWidget" class="btn btn-icon" title="Копировать виджет (Ctrl+C)">📋</button>
-        <button id="btnPasteWidget" class="btn btn-icon" title="Вставить виджет (Ctrl+V)">📥</button>
-        <button id="btnDuplicateWidget" class="btn btn-icon" title="Дублировать виджет (Ctrl+D)">📑</button>
-        <button id="btnLockWidget" class="btn btn-icon" title="Заблокировать/разблокировать (Lock)">🔓</button>
-        <div class="toolbar-divider"></div>
-        <button id="btnToggleGrid" class="btn btn-icon active" title="Показать/скрыть сетку (Ctrl+')">⊞</button>
-        <button id="btnToggleSnap" class="btn btn-icon active" title="Привязка к сетке (Snap)">🧲</button>
-        <div class="toolbar-divider"></div>
-        <button id="btnAlignLeft" class="btn btn-icon" title="Выровнять по левому краю">⇤</button>
-        <button id="btnAlignCenterH" class="btn btn-icon" title="По центру горизонтально">⇥⇤</button>
-        <button id="btnAlignRight" class="btn btn-icon" title="Выровнять по правому краю">⇥</button>
-        <button id="btnAlignTop" class="btn btn-icon" title="Выровнять по верхнему краю">⤒</button>
-        <button id="btnAlignCenterV" class="btn btn-icon" title="По центру вертикально">⤓⤒</button>
-        <button id="btnAlignBottom" class="btn btn-icon" title="Выровнять по нижнему краю">⤓</button>
-        <div class="toolbar-divider"></div>
-        <button id="btnDeleteWidget" class="btn btn-icon btn-danger" title="Удалить выбранный виджет (Delete)">🗑</button>
-      </div>
-
-      <!-- Действия сохранения шаблона и экспорта (справа) -->
-      <div class="toolbar-section action-section">
-        <button id="btnSaveTemplate" class="btn btn-outline" title="Сохранить шаблон в JSON">💾 Сохранить</button>
-        <button id="btnLoadTemplate" class="btn btn-outline" title="Загрузить шаблон из JSON">📂 Загрузить</button>
-        <div class="toolbar-divider"></div>
-        <button id="btnCopyClipboard" class="btn btn-primary" title="Скопировать отчет в буфер обмена Windows">📋 В буфер</button>
-        <button id="btnExportPng" class="btn btn-accent" title="Экспорт в изображение PNG">🖼 PNG</button>
-        <button id="btnExportPdf" class="btn btn-teal" title="Экспорт в документ PDF">📄 PDF</button>
       </div>
     </header>
 
-    <!-- ОСНОВНАЯ ОБЛАСТЬ (CANVAS + SIDEBAR) -->
+    <!-- ОСНОВНАЯ ОБЛАСТЬ (IDE WORKBENCH) -->
     <main class="app-main">
-      <!-- Центральная рабочая зона холста -->
-      <div class="canvas-viewport" id="canvasViewport">
-        <div class="canvas-wrapper" id="canvasWrapper">
-          <canvas id="fabricCanvas"></canvas>
+      <!-- Боковая полоса переключения панелей (Activity Bar) -->
+      <nav id="activityBar" class="activity-bar" aria-label="Панели инструментов"></nav>
+
+      <!-- Левая док-зона -->
+      <aside id="dock-left" class="workbench-dock workbench-dock-v collapsed">
+        <div class="dock-header"></div>
+        <div class="dock-body"></div>
+      </aside>
+      <div id="splitter-left" class="dock-splitter dock-splitter-v collapsed"></div>
+
+      <!-- Центральная колонка: Холст + Нижний док -->
+      <div class="workbench-center">
+        <div class="canvas-viewport" id="canvasViewport">
+          <div class="canvas-wrapper" id="canvasWrapper">
+            <canvas id="fabricCanvas"></canvas>
+          </div>
         </div>
+        <div id="splitter-bottom" class="dock-splitter dock-splitter-h collapsed"></div>
+        <aside id="dock-bottom" class="workbench-dock workbench-dock-h collapsed">
+          <div class="dock-header"></div>
+          <div class="dock-body"></div>
+        </aside>
       </div>
 
-      <!-- Правая панель свойств и инспектора виджетов -->
-      <aside class="app-sidebar" id="appSidebar">
-        <div class="sidebar-header">
-          <h3 id="sidebarTitle">Свойства холста</h3>
-        </div>
-
-        <div class="sidebar-content" id="sidebarContent">
+      <!-- Правая док-зона -->
+      <div id="splitter-right" class="dock-splitter dock-splitter-v"></div>
+      <aside id="dock-right" class="workbench-dock workbench-dock-v">
+        <div class="dock-header"></div>
+        <div class="dock-body">
+          <!-- Корневой контейнер инспектора свойств (управляется ES.panels) -->
+          <div id="inspectorPanelRoot" class="inspector-panel-root">
+            <div class="sidebar-subheader">
+              <h3 id="sidebarTitle">Свойства холста</h3>
+            </div>
+            <div class="sidebar-content" id="sidebarContent">
           <!-- Свойства холста по умолчанию -->
           <div id="canvasPropsPanel" class="props-panel active">
             <div class="panel-section">
@@ -163,6 +142,29 @@
 
           <!-- Свойства выбранного виджета -->
           <div id="widgetPropsPanel" class="props-panel">
+            <!-- Координаты группы (самыми первыми при выделении нескольких элементов / группы) -->
+            <div id="groupBoundsSection" class="panel-section" style="display:none">
+              <h4>Координаты группы</h4>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label>Группа X:</label>
+                  <input type="number" id="propGroupX">
+                </div>
+                <div class="form-row">
+                  <label>Группа Y:</label>
+                  <input type="number" id="propGroupY">
+                </div>
+                <div class="form-row">
+                  <label>Группа W:</label>
+                  <input type="number" id="propGroupW">
+                </div>
+                <div class="form-row">
+                  <label>Группа H:</label>
+                  <input type="number" id="propGroupH">
+                </div>
+              </div>
+            </div>
+
             <div class="panel-section">
               <h4 id="widgetPropsHeader">Виджет</h4>
               
@@ -179,19 +181,19 @@
               <div class="form-grid-2">
                 <div class="form-row">
                   <label>X:</label>
-                  <input type="number" id="propWidgetX">
+                  <input type="text" inputmode="numeric" id="propWidgetX">
                 </div>
                 <div class="form-row">
                   <label>Y:</label>
-                  <input type="number" id="propWidgetY">
+                  <input type="text" inputmode="numeric" id="propWidgetY">
                 </div>
                 <div class="form-row">
                   <label>W:</label>
-                  <input type="number" id="propWidgetW">
+                  <input type="text" inputmode="numeric" id="propWidgetW">
                 </div>
                 <div class="form-row">
                   <label>H:</label>
-                  <input type="number" id="propWidgetH">
+                  <input type="text" inputmode="numeric" id="propWidgetH">
                 </div>
               </div>
 
@@ -221,6 +223,38 @@
               </div>
             </div>
 
+            <!-- Общие пересекающиеся параметры (для разнотипных виджетов в группе) -->
+            <div id="groupSharedStyleProps" class="panel-section widget-subprops">
+              <h4>Общие параметры оформления</h4>
+              <div class="form-grid-2">
+                <div class="form-row" id="sharedPropFontSizeRow">
+                  <label>Шрифт (px):</label>
+                  <input type="text" inputmode="numeric" id="propSharedFontSize">
+                </div>
+                <div class="form-row" id="sharedPropTitleFontSizeRow">
+                  <label>Заголовок (px):</label>
+                  <input type="text" inputmode="numeric" id="propSharedTitleFontSize">
+                </div>
+              </div>
+              <div class="form-row" id="sharedPropFontFamilyRow">
+                <label>Семейство шрифта:</label>
+                <select id="propSharedFontFamily" class="app-select">
+                  <option value="Segoe UI">Segoe UI (Интерфейсный)</option>
+                  <option value="Consolas">Consolas (Четкий моно)</option>
+                  <option value="Roboto">Roboto (Гротеск)</option>
+                  <option value="Arial">Arial (Стандартный)</option>
+                  <option value="Times New Roman">Times New Roman (ГОСТ / Научный)</option>
+                  <option value="Georgia">Georgia (С засечками)</option>
+                  <option value="Courier New">Courier New (Печатная машинка)</option>
+                  <option value="Fira Code">Fira Code (Технический)</option>
+                </select>
+              </div>
+              <div class="form-row" id="sharedPropColorRow">
+                <label>Цвет:</label>
+                <input type="color" id="propSharedColor" value="#FFFFFF">
+              </div>
+            </div>
+
             <!-- Секция для ТЕКСТА -->
             <div id="textSpecificProps" class="panel-section widget-subprops">
               <h4>Настройки текста</h4>
@@ -231,7 +265,7 @@
               <div class="form-grid-2">
                 <div class="form-row">
                   <label>Размер шрифта:</label>
-                  <input type="number" id="propTextFontSize" value="18" min="8" max="96">
+                  <input type="text" inputmode="numeric" id="propTextFontSize" value="18">
                 </div>
                 <div class="form-row">
                   <label>Цвет текста:</label>
@@ -288,7 +322,7 @@
               </div>
               <div class="form-row">
                 <label>Размер формулы:</label>
-                <input type="number" id="propMathFontSize" value="22" min="12" max="64">
+                <input type="text" inputmode="numeric" id="propMathFontSize" value="22">
               </div>
               <div class="form-row">
                 <label>Цвет символов:</label>
@@ -312,11 +346,11 @@
               <div class="form-grid-2">
                 <div class="form-row">
                   <label>Шрифт делений (px):</label>
-                  <input type="number" id="propPlotAxisFontSize" value="14" min="8" max="36">
+                  <input type="text" inputmode="numeric" id="propPlotAxisFontSize" value="14">
                 </div>
                 <div class="form-row">
                   <label>Заголовок (px):</label>
-                  <input type="number" id="propPlotTitleFontSize" value="18" min="10" max="48">
+                  <input type="text" inputmode="numeric" id="propPlotTitleFontSize" value="18">
                 </div>
               </div>
               <div class="form-row">
@@ -419,11 +453,11 @@
               <div class="form-grid-2">
                 <div class="form-row">
                   <label>Шрифт строк (px):</label>
-                  <input type="number" id="propMetricsFontSize" value="14" min="10" max="28">
+                  <input type="text" inputmode="numeric" id="propMetricsFontSize" value="14">
                 </div>
                 <div class="form-row">
                   <label>Заголовок (px):</label>
-                  <input type="number" id="propMetricsTitleFontSize" value="15" min="10" max="32">
+                  <input type="text" inputmode="numeric" id="propMetricsTitleFontSize" value="15">
                 </div>
               </div>
             </div>
@@ -439,11 +473,11 @@
               <div class="form-grid-2">
                 <div class="form-row">
                   <label>Шрифт дельт (px):</label>
-                  <input type="number" id="propCursorInfoFontSize" value="16" min="10" max="36">
+                  <input type="text" inputmode="numeric" id="propCursorInfoFontSize" value="16">
                 </div>
                 <div class="form-row">
                   <label>Заголовок (px):</label>
-                  <input type="number" id="propCursorInfoTitleFontSize" value="15" min="10" max="32">
+                  <input type="text" inputmode="numeric" id="propCursorInfoTitleFontSize" value="15">
                 </div>
               </div>
               <div class="form-row">
@@ -460,9 +494,13 @@
             <div class="panel-section">
               <button id="btnDeleteSelectedWidget" class="btn btn-danger btn-full">Удалить виджет (Delete)</button>
             </div>
+            </div>
           </div>
         </div>
       </aside>
+
+      <!-- Слой плавающих панелей -->
+      <div id="floatingLayer" class="floating-layer"></div>
     </main>
 
     <!-- СТРОКА СОСТОЯНИЯ (STATUS BAR) -->
@@ -491,6 +529,9 @@
     <div class="context-menu-item" id="ctxPaste"><span>📥 Вставить</span><span class="context-menu-shortcut">Ctrl+V</span></div>
     <div class="context-menu-item" id="ctxDuplicate"><span>📑 Дублировать</span><span class="context-menu-shortcut">Ctrl+D</span></div>
     <div class="context-menu-divider"></div>
+    <div class="context-menu-item" id="ctxGroup"><span>📦 Сгруппировать</span><span class="context-menu-shortcut">Ctrl+G</span></div>
+    <div class="context-menu-item" id="ctxUngroup"><span>📭 Разгруппировать</span><span class="context-menu-shortcut">Ctrl+Shift+G</span></div>
+    <div class="context-menu-divider"></div>
     <div class="context-menu-item" id="ctxLock"><span id="ctxLockText">🔒 Заблокировать</span><span class="context-menu-shortcut">Lock</span></div>
     <div class="context-menu-item" id="ctxBringForward"><span>▲ На передний план</span><span class="context-menu-shortcut">Front</span></div>
     <div class="context-menu-item" id="ctxSendBackward"><span>▼ На задний план</span><span class="context-menu-shortcut">Back</span></div>
@@ -505,8 +546,25 @@
     <div class="context-menu-item danger" id="ctxDelete"><span>🗑 Удалить</span><span class="context-menu-shortcut">Del</span></div>
   </div>
 
-  <!-- Главный скрипт логики редактора -->
-  <script src="static/app.js?v=2"></script>
+  <!-- Модули логики редактора -->
+  <script src="static/js/core/state.js?v=3"></script>
+  <script src="static/js/core/commands.js?v=3"></script>
+  <script src="static/js/utils/si-math.js?v=3"></script>
+  <script src="static/js/canvas/viewport.js?v=3"></script>
+  <script src="static/js/canvas/interactions.js?v=3"></script>
+  <script src="static/js/widgets/common.js?v=3"></script>
+  <script src="static/js/widgets/plot.js?v=3"></script>
+  <script src="static/js/widgets/cursors.js?v=3"></script>
+  <script src="static/js/ui/workbench.js?v=4"></script>
+  <script src="static/js/ui/menubar.js?v=4"></script>
+  <script src="static/js/ui/toolbar.js?v=4"></script>
+  <script src="static/js/ui/command-palette.js?v=3"></script>
+  <script src="static/js/ui/panels/layers-panel.js?v=3"></script>
+  <script src="static/js/ui/panels/snapshot-panel.js?v=3"></script>
+  <script src="static/js/ui/group-selection.js?v=1"></script>
+  <script src="static/js/ui/inspector.js?v=4"></script>
+  <script src="static/js/ui/events.js?v=4"></script>
+  <script src="static/app.js?v=3"></script>
 </body>
 </html>
 
