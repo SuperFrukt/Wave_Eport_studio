@@ -1,3 +1,4 @@
+# Основные зависимости Export Studio (Python >= 3.10)
 pillow>=10.0.0
 matplotlib>=3.8.0
 numpy>=1.26.0

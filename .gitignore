@@ -28,3 +28,8 @@ htmlcov/
 *.jpeg
 *.pdf
 output/
+
+# Packaging
+build/
+dist/
+*.egg-info/

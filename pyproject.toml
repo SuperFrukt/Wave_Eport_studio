@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "export-studio"
+version = "0.2.0"
+description = "Визуальный мастер компоновки, оформления и WYSIWYG-экспорта отчётов измерительных приборов и осциллограмм"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "pillow>=10.0.0",
+    "matplotlib>=3.8.0",
+    "numpy>=1.26.0",
+    "pywebview>=5.0.0",
+]
+
+[project.scripts]
+export-studio = "export_studio.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["export_studio*"]
+
+[tool.setuptools.package-data]
+export_studio = [
+    "web/*.html",
+    "web/static/*",
+    "web/static/fonts/*",
+    "web/static/js/*.js",
+    "web/static/js/*/*.js",
+    "web/static/js/*/*/*.js",
+]

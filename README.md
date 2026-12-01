@@ -1,6 +1,8 @@
 # 🎨 Export Studio
 
 > **Независимый визуальный мастер компоновки, оформления и экспорта отчетов измерительных приборов и осциллограмм.**
+>
+> 📖 **[Полная инструкция пользователя (USER_GUIDE.md)](USER_GUIDE.md)** | 🧪 **[Тестовые снимки для ручной проверки](sample_snapshots/README.md)**
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![GUI](https://img.shields.io/badge/GUI-pywebview%20%7C%20Fabric.js-61DAFB.svg)](https://pywebview.flowrl.com/)
@@ -47,25 +49,52 @@
 
 ## 🚀 Установка и запуск
 
-### 1. Клонирование и настройка окружения
+### Системные требования
+* **Python 3.10+**
+* **Windows 10/11:** среда выполнения Microsoft Edge WebView2 (встроена в современные версии Windows; при необходимости устанавливается с официального сайта Microsoft).
+* **Linux:** `python3-webview` / WebKit2GTK (`libwebkit2gtk-4.1-dev` и `python3-gi` для `pywebview`).
+
+### 1. Клонирование и установка зависимостей
 ```bash
-git clone <url-репозитория>
+git clone https://github.com/SuperFrukt/Wave_Eport_studio.git
 cd export_studio
 
 # Создание виртуального окружения
 python -m venv .venv
-
-# Активация окружения (Windows PowerShell)
-.\.venv\Scripts\Activate.ps1
-
-# Установка зависимостей
-pip install -r requirements.txt
 ```
 
-### 2. Автономный запуск студии
-Для запуска редактора с демонстрационным набором данных:
+Активация окружения:
+```powershell
+# Windows (PowerShell)
+.\.venv\Scripts\Activate.ps1
+```
 ```bash
+# Linux / macOS
+source .venv/bin/activate
+```
+
+Установка зависимостей:
+```bash
+# Вариант 1: через файл зависимостей
+pip install -r requirements.txt
+
+# Вариант 2: установка как пакет в editable-режиме (добавляет команду export-studio)
+pip install -e .
+```
+
+### 2. Запуск студии
+```bash
+# Запуск с демонстрационным снимком
 python -m export_studio
+
+# Или через установленную консольную команду (после pip install -e .)
+export-studio
+
+# Запуск с открытием готового проекта .esproj
+python -m export_studio sample_snapshots/05_donor_project.esproj
+
+# Запуск в режиме отладки (DevTools)
+python -m export_studio --debug
 ```
 
 ---
@@ -128,16 +157,18 @@ renderer.export_to_file(snapshot, template, "report.pdf", format="pdf")
 
 | Сочетание клавиш | Действие |
 | :--- | :--- |
-| **`Delete`** / **`Backspace`** | Удалить активный виджет или выделенную группу (блокируется в полях ввода) |
-| **`Ctrl + C`** | Скопировать выбранный виджет или группу в буфер |
-| **`Ctrl + V`** | Вставить виджеты из буфера со смещением |
-| **`Ctrl + D`** | Быстро продублировать выбранный виджет или группу |
-| **`Ctrl + Z`** | Отменить последнее действие (Undo) |
-| **`Ctrl + Y`** / **`Ctrl + Shift + Z`** | Повторить отмененное действие (Redo) |
-| **`Колесико мыши`** (скролл) | Масштабирование холста (Zoom к положению курсора мыши) |
-| **`Нажатие колесика (СКМ)`** / **`Пробел + Drag`** | Панорамирование холста (Pan) |
-| **`↑` `↓` `←` `→`** | Сдвинуть активный виджет / группу на шаг сетки |
-| **`Shift + ↑ / ↓ / ← / →`** | Сдвинуть активный виджет / группу на учетверенный шаг |
+| **`Ctrl + N`** / **`Ctrl + O`** | Новый проект / Открыть проект (`.esproj`) |
+| **`Ctrl + S`** / **`Ctrl + Shift + S`** | Сохранить проект / Сохранить проект как... |
+| **`Ctrl + Shift + P`** | Открыть палитру команд |
+| **`Ctrl + G`** / **`Ctrl + Shift + G`** | Сгруппировать / Разгруппировать виджеты |
+| **`Delete`** / **`Backspace`** | Удалить активный виджет или выделенную группу |
+| **`Ctrl + C`** / **`Ctrl + V`** / **`Ctrl + D`** | Копировать / Вставить / Дублировать |
+| **`Ctrl + Z`** / **`Ctrl + Y`** | Отменить / Повторить действие (Undo / Redo) |
+| **`'`** (апостроф) | Показать / скрыть сетку |
+| **`Колесико мыши`** | Масштабирование холста (Zoom к курсору) |
+| **`СКМ`** / **`Пробел + ЛКМ`** | Панорамирование холста (Pan) |
+| **`↑` `↓` `←` `→`** | Сдвинуть виджет на `1 px` (`Shift` — на шаг сетки) |
+| **`Esc`** | Закрыть меню/окно, снять выделение |
 
 ---
 
@@ -152,32 +183,42 @@ python -m unittest discover tests -v
 
 ## 📂 Структура проекта
 
-```
+```text
 export_studio/
 ├── .agents/                    # Инструкции и архитектурный контекст для AI-агентов
 ├── .gitignore                  # Исключения версионного контроля
 ├── AGENTS.md                   # Сводка правил и точек входа
-├── README.md                   # Документация проекта
+├── LICENSE                     # Лицензия MIT
+├── pyproject.toml              # Конфигурация пакета и точка входа export-studio
+├── README.md                   # Обзор проекта и установка
+├── USER_GUIDE.md               # Подробное руководство пользователя
 ├── requirements.txt            # Список зависимостей Python
+├── sample_snapshots/           # Тестовые снимки (.json, .csv, .esproj) для ручной проверки
 ├── export_studio/              # Исходный код пакета
 │   ├── dto.py                  # DTO-модели измерительного снимка (чистые данные)
 │   ├── template_schema.py      # Схема JSON-шаблонов компоновки
+│   ├── project.py              # Проекты .esproj (ZIP-контейнер) и история недавних проектов
+│   ├── snapshot_io.py          # Импорт снимков из .esproj, .json и .csv/.tsv/.txt
 │   ├── __main__.py             # Точка входа автономного запуска
 │   ├── engine/                 # Headless-движок рендеринга и пресеты
-│   │   ├── renderer.py         # StudioRenderer (Pillow + Matplotlib Agg)
+│   │   ├── renderer.py         # StudioRenderer (Pillow + Matplotlib Agg + WYSIWYG)
+│   │   ├── widget_renderers.py # Модульные рендереры виджетов
 │   │   ├── presets.py          # Готовые шаблоны оформления (Dark, Light, GOST, Spectrum)
 │   │   ├── themes.py           # Цветовые палитры тем
+│   │   ├── signal_scale.py     # Авто-пределы и парсер СИ-величин
+│   │   ├── clipboard.py        # Буфер обмена Windows (DIB)
 │   │   └── formatters.py       # Инженерное форматирование чисел в СИ
-│   ├── gui/                    # Графический слой (pywebview + fallback)
+│   ├── gui/                    # Графический слой (pywebview)
 │   │   ├── editor_window.py    # Главное окно редактора и инициализация webview
 │   │   └── bridge.py           # Двусторонний мост pywebview.api (Python <-> JS)
-│   └── web/                    # Локальный веб-интерфейс редактора
-│       ├── index.html          # Разметка панелей и холста
-│       └── static/             # Локальные фронтенд-ресурсы (Offline-First)
-│           ├── app.js          # Логика холста Fabric.js, курсоров и инспектора
+│   └── web/                    # Локальный веб-интерфейс редактора (Offline-First)
+│       ├── index.html          # Разметка IDE-оболочки и модальных окон
+│       └── static/             # Локальные фронтенд-ресурсы
+│           ├── app.js          # Инициализация, проекты, менеджер снимков, WYSIWYG-экспорт
 │           ├── style.css       # Стили интерфейса
+│           ├── js/             # Модули (core/, canvas/, widgets/, ui/, utils/)
 │           ├── fabric.min.js   # Векторный движок Fabric.js
 │           ├── katex.min.js    # Математический рендерер KaTeX
 │           └── fonts/          # Локальные шрифты KaTeX
-└── tests/                      # Модульные тесты unittest (100% прохождение)
+└── tests/                      # Модульные тесты unittest
 ```
