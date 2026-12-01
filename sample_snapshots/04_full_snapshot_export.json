@@ -1,0 +1,58 @@
+{
+  "version": "1.0",
+  "device": {
+    "vendor": "Rigol",
+    "model": "MSO5074",
+    "serial": "MS5A2401001",
+    "firmware": "N/A",
+    "channels": 2,
+    "bandwidth_hz": null,
+    "max_sample_rate": null,
+    "custom_props": {}
+  },
+  "session": {
+    "title": "Замер блока питания",
+    "timestamp": "2026-12-01 22:30:00",
+    "operator": "Петров А.В.",
+    "dut_name": "DC-DC 12V->5V",
+    "dut_serial": "",
+    "notes": "",
+    "tags": []
+  },
+  "traces": {
+    "v_ripple": {
+      "trace_id": "v_ripple",
+      "name": "Пульсации 5В",
+      "trace_type": "TIME_DOMAIN",
+      "x_unit": "с",
+      "y_unit": "В",
+      "x_label": "Время",
+      "y_label": "Напряжение",
+      "color": "#FB923C",
+      "line_width": 1.5,
+      "line_style": "-",
+      "scale_x": null,
+      "scale_y": null,
+      "offset_x": 0.0,
+      "offset_y": 0.0,
+      "metadata": {},
+      "x_data_b64": "eJwN0nss1WEAxvEj5RKzymbKrdVaWpFS+b3PmSWRatW6IGlms5rIZdVaLeRWocztSJbQXMKiMsURZ2JqCGFlpww5lCk0d0Xp+ets78777P1+zpHJZLKobGuHqOxiB6fRRX5aS18bT0pOo+FSR4JC4rlkV67iWZeUoh7m+aI0v6QnOhKMRbGxpeD3hddme2FX7ij05AcF7wrlMR+RovYXF/wuC+4Iw5pYMb8UL4ZcknhPIWrbM3k3R6R75fN+sQjSlHGjQrgEKbmjEuazDdxqEtORbdzrEq36am72igKFhrvDItxijNuTwr1ojvuLIsNUC4Y12ojx0QHfhpA8Awy5GMF7eBX4ThzYZoLadlPsvGQGvhmWleuR7rURKxc2ge/H7N6tCNLYQHPLDmxBe/NuuARJeG0kB7vw5JQTzGedkZbpCjbiZu9hTEceReCG42AvPP090KrvBedSb7AdthO+KFD4Yd2e86ADdMICEW4RjMm6UNAEfcuvwr3oGloO3QB9UJkUiQzTaHQGxLAjFm6Gt9lyB6pnceyJh/2Ju2y6h5KpRHYlwSojmW0puC+lsU8Bg550NmYgOuIBOzMxZ/WQrVkIbnjE3hwMnstl82Oc0c1jdz4+lBSwvRCuR4rYX4ya8RIaPMWO1FI6lKHI/jktXsCiu5weFVBcf0mTV9A3q6KLEpGqatrUYMa3lj4qXFxWR6M3GCiop1MDTrs10uot2kbe0asJ+xObadaCattWurVhe2c77TpQeKWTfl0wM/lIw09IVXbTUQ3ds59p+QURf3vo2Yup3D6a9iPAeYCuGvQPDdL2GzzivtN3GO+3jND4B/a1/qTzGKpCxmn9CzarJ+g9ifyKKZrPYK3nLN3nkDw/T/s/WJG1QP9FhDn+42+whN+hMjn/S/Jd9VryzoBl8tA12vL/vUBqTg==",
+      "y_data_b64": "eJwN0u1PUwcUgPG7NaykoUPCTLFoQYtVKb7RKcI9hwDlpe29KdFPdAkbQxsdRtEOgyMM6VA/WBSrGU0gSCJzETDDEPzgvecYYjKn7doFNcYYqytx8yVmiyQYUdqNf+D58nsEQRCKwgI0NHVB+4wCrugbCDdnYXWlBT9PbsdlRXas7XahNSLjupQTM61VONWzDUcbClA0ZGL36dewV3cN6vU+qProhSi9dCv+gJ76d56gwd5pupx8S9mXstmet561+3fwhfxq7ph3sfGGzAWtTh5fVcnDKRsHvWs4cDODh8qf028lE/TrmJdavoqpk7OxMtVuhJ6WALSJt8BuWoR/4ssxMLcBc6KlOJZeg2qjhAsjMjrvOXBOU4EZB4sxb18+PtmjQyGRgE++GIUfSz3ww9Up8d3qXLV+zkLHOoJ0JR6h3SGBQZ/DHxQrS2aRzc9q+OPrEoc7ZR4sdPBivJxz727hliYTf53S8mzbY2o/PEIXFZmuzA+o0m23qOu3gc0fgke+GfjOoMH7xUb0Hd2I5w8AfpisRUkrY59DRuuROrw/jjhbuBkvuldiSV8aRt4/gOauIRjeVAGerX7RtNWv1m+qIOgaosvvH9C6vjQecq/kp4Wb+fdxZMuROj7jkHmpycnJWh48ANx5dCMnio18zKDhv3wzdMgfIk+/jc7ecauH5gfEk4oM3xwegem2x7ArpUVvkwkNd7fgQrwcQ4UOvNMpo+a6hGuf1WC9WcQ01YoufQ5+GxJQjUegtyMIF+YsAOZcMTExpXaUemjBM0q3/0zQH3t0nL0vn9MPFvO/mgquu+fgdyMyc6PEv6TXcG60lJes+L/4ct5tWqRe8RYFWwL00G4k7d8xJfxlTDw75gWlZALOlT+H9psZeNy7BkMpG/68qhLNrU5ccUPG7+dd+FN+NX66fwc68tbjZ5eyMZp8C0rvNFzdeQKGA3pofOUuOyW8UAW9j9y6a9R6+jWVGDJ5oKGAx3u2sc5axWtTTl56mV3dLjYU2RmS21mqtHCsOYul6BsanlGorKmLGsMCRbKCtv8BhJ1onA==",
+      "points_count": 200
+    }
+  },
+  "cursors": {},
+  "metrics": {
+    "vpp_rip": {
+      "key": "vpp_rip",
+      "title": "Размах пульсаций",
+      "value": 0.1,
+      "unit": "В",
+      "formatted_value": "100 мВ",
+      "category": "VOLTAGE",
+      "channel_or_source": "CH1",
+      "status": "NORMAL"
+    }
+  },
+  "images": {}
+}

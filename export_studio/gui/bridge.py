@@ -6,11 +6,19 @@
 """
 
 from __future__ import annotations
+import base64
 import copy
 import json
 import os
 import sys
 from typing import Any, Dict, List, Optional, Union
+
+from export_studio.project import (
+    PROJECT_EXTENSION,
+    ProjectBundle,
+    ProjectMetadata,
+    RecentProjectsStore,
+)
 
 from export_studio.dto import (
     ExportDataSnapshot,
@@ -48,6 +56,8 @@ class StudioBridgeApi:
     экспорта в файлы и буфер обмена Windows.
     """
 
+    BASE_WINDOW_TITLE = "Export Studio — Мастер экспорта отчетов и изображений"
+
     def __init__(
         self,
         snapshot: Optional[ExportDataSnapshot] = None,
@@ -55,14 +65,26 @@ class StudioBridgeApi:
         renderer: Optional[StudioRenderer] = None,
         window: Optional[Any] = None,
         ui_layout_path: Optional[str] = None,
+        recent_projects_path: Optional[str] = None,
+        project_path: Optional[str] = None,
     ):
         self.snapshot = snapshot
+        self.snapshots: Dict[str, ExportDataSnapshot] = {}
+        self.snapshot_names: Dict[str, str] = {}
+        self.active_snapshot_id: str = "snap_1"
+        if snapshot is not None:
+            self.snapshots["snap_1"] = snapshot
+            self.snapshot_names["snap_1"] = snapshot.session.title or "Основной снимок"
+
         self.template = copy.deepcopy(template or create_standard_scope_preset())
         self.renderer = renderer or StudioRenderer()
         self._webview_window = window
         self.ui_layout_path = ui_layout_path or os.path.join(
             os.path.expanduser("~"), ".export_studio", "ui_layout.json"
         )
+        self.recent_projects = RecentProjectsStore(store_path=recent_projects_path)
+        self.current_project_path: Optional[str] = os.path.abspath(project_path) if project_path else None
+        self.current_editor_state: Dict[str, Any] = {}
 
     def set_window(self, window: Any) -> None:
         """Сохранение ссылки на окно pywebview для диалогов."""
@@ -70,17 +92,120 @@ class StudioBridgeApi:
 
     # ── 1. ДАННЫЕ СНИМКА И ШАБЛОНА ──────────────────────────────────────────
 
+    def _serialize_snapshot(self, snap: ExportDataSnapshot) -> Dict[str, Any]:
+        snapshot_dict = snap.to_dict(compress_arrays=False)
+        snapshot_dict["variables"] = snap.get_variables_dict()
+        return snapshot_dict
+
     def get_snapshot_data(self) -> Dict[str, Any]:
         """
-        Передает данные снимка ExportDataSnapshot в JS в несжатом виде для Fabric.js.
+        Передает данные активного снимка ExportDataSnapshot в JS в несжатом виде для Fabric.js.
         Включает массивы отсчетов кривых, курсоры, метрики и словарь плейсхолдеров.
         """
         if self.snapshot is None:
             return {"error": "Снимок данных не загружен", "traces": {}, "variables": {}}
+        return self._serialize_snapshot(self.snapshot)
 
-        snapshot_dict = self.snapshot.to_dict(compress_arrays=False)
-        snapshot_dict["variables"] = self.snapshot.get_variables_dict()
-        return snapshot_dict
+    def get_snapshots_state(self) -> Dict[str, Any]:
+        """Возвращает полный реестр снимков проекта и ID активного снимка."""
+        return {
+            "active_snapshot_id": self.active_snapshot_id,
+            "snapshots": {
+                sid: {
+                    "snapshot_id": sid,
+                    "name": self.snapshot_names.get(sid) or snap.session.title or sid,
+                    "data": self._serialize_snapshot(snap),
+                }
+                for sid, snap in self.snapshots.items()
+            },
+        }
+
+    def add_snapshot(
+        self,
+        snapshot: ExportDataSnapshot,
+        name: Optional[str] = None,
+        make_active: bool = False,
+    ) -> str:
+        """Добавляет новый снимок в реестр проекта и возвращает его snapshot_id."""
+        idx = 1
+        while f"snap_{idx}" in self.snapshots:
+            idx += 1
+        sid = f"snap_{idx}"
+        self.snapshots[sid] = snapshot
+        self.snapshot_names[sid] = name or snapshot.session.title or f"Снимок {idx}"
+        if make_active or self.snapshot is None:
+            self.active_snapshot_id = sid
+            self.snapshot = snapshot
+        return sid
+
+    def add_snapshot_from_file(self, file_path: Optional[str] = None) -> Dict[str, Any]:
+        """Импортирует один или несколько снимков из файла (.esproj, .json, .csv, .tsv, .txt)."""
+        if not file_path and self._webview_window:
+            import webview
+            res = self._webview_window.create_file_dialog(
+                webview.OPEN_DIALOG,
+                file_types=(
+                    "Снимки и проекты (*.esproj;*.json;*.csv;*.tsv;*.txt)",
+                    "Проекты Export Studio (*.esproj)",
+                    "JSON снимки (*.json)",
+                    "Таблицы данных (*.csv;*.tsv;*.txt)",
+                    "Все файлы (*.*)",
+                ),
+            )
+            if res:
+                file_path = res[0] if isinstance(res, (list, tuple)) else res
+
+        if not file_path:
+            return {"success": False, "canceled": True}
+
+        try:
+            from export_studio.snapshot_io import load_snapshots_from_file
+
+            loaded_items = load_snapshots_from_file(file_path)
+            added_ids: List[str] = []
+            for name, snap in loaded_items:
+                sid = self.add_snapshot(snap, name=name, make_active=False)
+                added_ids.append(sid)
+            return {
+                "success": True,
+                "added_ids": added_ids,
+                "snapshots_state": self.get_snapshots_state(),
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def set_active_snapshot(self, snapshot_id: str) -> Dict[str, Any]:
+        """Назначает основной снимок проекта по умолчанию."""
+        if snapshot_id not in self.snapshots:
+            return {"success": False, "error": f"Снимок '{snapshot_id}' не найден"}
+        self.active_snapshot_id = snapshot_id
+        self.snapshot = self.snapshots[snapshot_id]
+        return {"success": True, "snapshots_state": self.get_snapshots_state()}
+
+    def rename_snapshot(self, snapshot_id: str, new_name: str) -> Dict[str, Any]:
+        """Переименовывает снимок в проекте."""
+        if snapshot_id not in self.snapshots:
+            return {"success": False, "error": f"Снимок '{snapshot_id}' не найден"}
+        clean = str(new_name or "").strip()
+        if not clean:
+            return {"success": False, "error": "Имя снимка не может быть пустым"}
+        self.snapshot_names[snapshot_id] = clean
+        return {"success": True, "snapshots_state": self.get_snapshots_state()}
+
+    def delete_snapshot(self, snapshot_id: str) -> Dict[str, Any]:
+        """Удаляет снимок из проекта (нельзя удалить последний оставшийся снимок)."""
+        if snapshot_id not in self.snapshots:
+            return {"success": False, "error": f"Снимок '{snapshot_id}' не найден"}
+        if len(self.snapshots) <= 1:
+            return {"success": False, "error": "Нельзя удалить последний снимок в проекте"}
+
+        del self.snapshots[snapshot_id]
+        self.snapshot_names.pop(snapshot_id, None)
+        if self.active_snapshot_id == snapshot_id:
+            self.active_snapshot_id = next(iter(self.snapshots))
+            self.snapshot = self.snapshots[self.active_snapshot_id]
+
+        return {"success": True, "snapshots_state": self.get_snapshots_state()}
 
     def get_template(self) -> Dict[str, Any]:
         """Возвращает текущую схему LayoutTemplate в виде словаря."""
@@ -199,6 +324,204 @@ class StudioBridgeApi:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    # ── 3B. УПРАВЛЕНИЕ ПРОЕКТАМИ (.esproj) ───────────────────────────────────
+
+    def get_project_info(self) -> Dict[str, Any]:
+        """Возвращает сведения о текущем открытом проекте."""
+        name = (
+            os.path.splitext(os.path.basename(self.current_project_path))[0]
+            if self.current_project_path
+            else "Без имени"
+        )
+        return {
+            "path": self.current_project_path,
+            "name": name,
+            "editor_state": self.current_editor_state,
+        }
+
+    def set_project_dirty(self, is_dirty: bool = False, project_name: Optional[str] = None) -> Dict[str, Any]:
+        """Обновляет заголовок окна pywebview с индикатором несохранённых изменений (*)."""
+        name = project_name or (
+            os.path.splitext(os.path.basename(self.current_project_path))[0]
+            if self.current_project_path
+            else "Без имени"
+        )
+        suffix = " *" if is_dirty else ""
+        title = f"{self.BASE_WINDOW_TITLE} — {name}{suffix}"
+        if self._webview_window and hasattr(self._webview_window, "set_title"):
+            try:
+                self._webview_window.set_title(title)
+            except Exception:
+                pass
+        return {"success": True, "title": title}
+
+    def new_project(self, preset_id: Optional[str] = None) -> Dict[str, Any]:
+        """Сбрасывает текущий проект к новому макету (выбранный пресет или стандартный)."""
+        self.current_project_path = None
+        self.current_editor_state = {}
+        if preset_id and preset_id in BUILTIN_PRESETS:
+            self.template = copy.deepcopy(get_preset(preset_id))
+        else:
+            self.template = copy.deepcopy(create_standard_scope_preset())
+        self.set_project_dirty(False, "Без имени")
+        return {
+            "success": True,
+            "path": None,
+            "name": "Без имени",
+            "template": self.template.to_dict(),
+            "snapshot": self.get_snapshot_data(),
+            "snapshots_state": self.get_snapshots_state(),
+        }
+
+    def _decode_thumbnail_bytes(self, thumbnail_data_url: Optional[str]) -> Optional[bytes]:
+        if not thumbnail_data_url or "," not in thumbnail_data_url:
+            return None
+        try:
+            _, b64_payload = thumbnail_data_url.split(",", 1)
+            return base64.b64decode(b64_payload)
+        except Exception:
+            return None
+
+    def _write_project_bundle(
+        self,
+        target_path: str,
+        template_data: Optional[Union[str, Dict[str, Any]]] = None,
+        editor_state: Optional[Dict[str, Any]] = None,
+        thumbnail_data_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if template_data is not None:
+            res = self.save_template(template_data)
+            if not res.get("success"):
+                return res
+        if self.snapshot is None:
+            return {"success": False, "error": "Нет измерительного снимка для сохранения проекта"}
+
+        if not target_path.lower().endswith(PROJECT_EXTENSION):
+            target_path = f"{target_path}{PROJECT_EXTENSION}"
+
+        thumb_bytes = self._decode_thumbnail_bytes(thumbnail_data_url)
+        self.current_editor_state = dict(editor_state) if isinstance(editor_state, dict) else {}
+        bundle = ProjectBundle(
+            snapshot=self.snapshot,
+            template=self.template,
+            metadata=ProjectMetadata(
+                name=os.path.splitext(os.path.basename(target_path))[0]
+            ),
+            editor_state=self.current_editor_state,
+            thumbnail_bytes=thumb_bytes,
+            snapshots=self.snapshots,
+            snapshot_names=self.snapshot_names,
+            active_snapshot_id=self.active_snapshot_id,
+        )
+        saved_path = bundle.save_to_file(target_path)
+        self.current_project_path = saved_path
+        self.recent_projects.add(saved_path, bundle.metadata.name)
+        self.set_project_dirty(False, bundle.metadata.name)
+        return {
+            "success": True,
+            "path": saved_path,
+            "name": bundle.metadata.name,
+            "recent": self.recent_projects.list_recent(),
+        }
+
+    def save_project(
+        self,
+        template_data: Optional[Union[str, Dict[str, Any]]] = None,
+        editor_state: Optional[Dict[str, Any]] = None,
+        thumbnail_data_url: Optional[str] = None,
+        file_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Сохраняет проект в текущий файл или открывает диалог «Сохранить как»."""
+        target = file_path or self.current_project_path
+        if not target:
+            return self.save_project_as(
+                template_data=template_data,
+                editor_state=editor_state,
+                thumbnail_data_url=thumbnail_data_url,
+            )
+        try:
+            return self._write_project_bundle(target, template_data, editor_state, thumbnail_data_url)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def save_project_as(
+        self,
+        template_data: Optional[Union[str, Dict[str, Any]]] = None,
+        editor_state: Optional[Dict[str, Any]] = None,
+        thumbnail_data_url: Optional[str] = None,
+        file_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Сохраняет проект в новый файл .esproj через диалог выбора файла."""
+        if not file_path and self._webview_window:
+            import webview
+            default_name = (
+                os.path.basename(self.current_project_path)
+                if self.current_project_path
+                else "export_project.esproj"
+            )
+            res = self._webview_window.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename=default_name,
+                file_types=("Проект Export Studio (*.esproj)", "Все файлы (*.*)"),
+            )
+            if res:
+                file_path = res[0] if isinstance(res, (list, tuple)) else res
+
+        if not file_path:
+            return {"success": False, "canceled": True}
+
+        try:
+            return self._write_project_bundle(file_path, template_data, editor_state, thumbnail_data_url)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def open_project(self, file_path: Optional[str] = None) -> Dict[str, Any]:
+        """Открывает проект .esproj (по пути или через диалог) и загружает снимок и макет."""
+        if not file_path and self._webview_window:
+            import webview
+            res = self._webview_window.create_file_dialog(
+                webview.OPEN_DIALOG,
+                file_types=("Проект Export Studio (*.esproj)", "Все файлы (*.*)"),
+            )
+            if res:
+                file_path = res[0] if isinstance(res, (list, tuple)) else res
+
+        if not file_path:
+            return {"success": False, "canceled": True}
+
+        try:
+            bundle = ProjectBundle.load_from_file(file_path)
+            self.snapshots = bundle.snapshots
+            self.snapshot_names = bundle.snapshot_names
+            self.active_snapshot_id = bundle.active_snapshot_id
+            self.snapshot = bundle.snapshot
+            self.template = bundle.template
+            self.current_project_path = os.path.abspath(file_path)
+            self.current_editor_state = bundle.editor_state
+            self.recent_projects.add(self.current_project_path, bundle.metadata.name)
+            self.set_project_dirty(False, bundle.metadata.name)
+            return {
+                "success": True,
+                "path": self.current_project_path,
+                "name": bundle.metadata.name,
+                "template": self.template.to_dict(),
+                "snapshot": self.get_snapshot_data(),
+                "snapshots_state": self.get_snapshots_state(),
+                "editor_state": bundle.editor_state,
+                "recent": self.recent_projects.list_recent(),
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_recent_projects(self) -> Dict[str, Any]:
+        """Возвращает список недавних проектов."""
+        return {"success": True, "recent": self.recent_projects.list_recent()}
+
+    def clear_recent_projects(self) -> Dict[str, Any]:
+        """Очищает список недавних проектов."""
+        self.recent_projects.clear()
+        return {"success": True, "recent": []}
+
     # ── 4. ЭКСПОРТ И БУФЕР ОБМЕНА ───────────────────────────────────────────
 
     def export_file(
@@ -250,7 +573,7 @@ class StudioBridgeApi:
                 )
             else:
                 saved_path = self.renderer.export_to_file(
-                    self.snapshot, self.template, output_path, format=fmt
+                    self.snapshot, self.template, output_path, format=fmt, snapshots=self.snapshots
                 )
             return {"success": True, "path": saved_path}
         except Exception as e:
@@ -276,7 +599,9 @@ class StudioBridgeApi:
             if image_data_url:
                 ok = self.renderer.copy_image_data_url_to_clipboard(image_data_url)
             else:
-                ok = self.renderer.copy_to_clipboard(self.snapshot, self.template)
+                ok = self.renderer.copy_to_clipboard(
+                    self.snapshot, self.template, snapshots=self.snapshots
+                )
             return {"success": ok, "message": "Скопировано в буфер обмена" if ok else "Ошибка буфера"}
         except Exception as e:
             return {"success": False, "error": str(e)}

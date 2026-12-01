@@ -1,5 +1,5 @@
 /**
- * Export Studio — Интерактивные курсоры графика (X1, X2, Y1, Y2) и виджет Cursor Info
+ * Export Studio — Интерактивные курсоры графика (неограниченное число X/Y) и виджет Cursor Info
  */
 (function () {
   'use strict';
@@ -8,85 +8,130 @@
   const { state } = ES;
   const { formatSi, formatFreq, findTrace, getTraceYAtX } = ES.utils;
 
+  function lineStyleToDashArray(lineStyle) {
+    switch (lineStyle) {
+      case 'solid':
+      case '-':
+        return null;
+      case 'dotted':
+      case ':':
+        return [2, 4];
+      case 'dashdot':
+      case '-.':
+        return [10, 4, 2, 4];
+      case 'dashed':
+      case '--':
+      default:
+        return [5, 3];
+    }
+  }
+
+  function ensureCursorItems(plotCfg, lim) {
+    if (!plotCfg) return [];
+    plotCfg.binding = plotCfg.binding || {};
+    plotCfg.binding.cursors = plotCfg.binding.cursors || {};
+    const cCfg = plotCfg.binding.cursors;
+
+    if (Array.isArray(cCfg.items)) {
+      return cCfg.items;
+    }
+
+    const mode = cCfg.mode || 'OFF';
+    const items = [];
+    const safeLim = lim || {
+      xmin: 0, xmax: 0.003, xSpan: 0.003,
+      ymin: -2.5, ymax: 2.5, ySpan: 5.0,
+      isLogX: false, isLogY: false,
+    };
+
+    if (mode === 'X' || mode === 'XY') {
+      const x1Val = cCfg.x1 !== undefined
+        ? cCfg.x1
+        : (safeLim.isLogX ? Math.pow(10, safeLim.logXmin + 0.25 * safeLim.logXSpan) : safeLim.xmin + 0.25 * safeLim.xSpan);
+      const x2Val = cCfg.x2 !== undefined
+        ? cCfg.x2
+        : (safeLim.isLogX ? Math.pow(10, safeLim.logXmin + 0.75 * safeLim.logXSpan) : safeLim.xmin + 0.75 * safeLim.xSpan);
+      items.push(
+        { id: 'x1', axis: 'X', label: 'X1', value: x1Val, color: cCfg.color || '#00FFFF', line_style: 'dashed', visible: true },
+        { id: 'x2', axis: 'X', label: 'X2', value: x2Val, color: cCfg.color || '#00FFFF', line_style: 'dashed', visible: true }
+      );
+    }
+
+    if (mode === 'Y' || mode === 'XY') {
+      const y1Val = cCfg.y1 !== undefined
+        ? cCfg.y1
+        : (safeLim.isLogY ? Math.pow(10, safeLim.logYmin + 0.35 * safeLim.logYSpan) : safeLim.ymin + 0.35 * safeLim.ySpan);
+      const y2Val = cCfg.y2 !== undefined
+        ? cCfg.y2
+        : (safeLim.isLogY ? Math.pow(10, safeLim.logYmin + 0.65 * safeLim.logYSpan) : safeLim.ymin + 0.65 * safeLim.ySpan);
+      items.push(
+        { id: 'y1', axis: 'Y', label: 'Y1', value: y1Val, color: '#FF00FF', line_style: 'dashed', visible: true },
+        { id: 'y2', axis: 'Y', label: 'Y2', value: y2Val, color: '#FF00FF', line_style: 'dashed', visible: true }
+      );
+    }
+
+    cCfg.items = items;
+    return items;
+  }
+
   function createPlotCursors(plotCfg, plotObj) {
     const plotId = plotCfg.widget_id;
     removePlotCursors(plotId);
 
-    const cCfg = plotCfg.binding?.cursors || {};
-    const mode = cCfg.mode || 'OFF';
-    if (mode === 'OFF') return;
-
-    const lim = plotObj._currentLimits;
+    const lim = plotObj?._currentLimits;
     if (!lim) return;
+
+    const items = ensureCursorItems(plotCfg, lim);
+    const visibleItems = items.filter((it) => it && it.visible !== false);
+    if (visibleItems.length === 0) return;
 
     const plotAbsLeft = plotObj.left + lim.padLeft;
     const plotAbsTop = plotObj.top + lim.padTop;
 
     state.plotCursors[plotId] = {};
 
-    if (mode === 'X' || mode === 'XY') {
-      const x1Val = cCfg.x1 !== undefined
-        ? cCfg.x1
-        : (lim.isLogX ? Math.pow(10, lim.logXmin + 0.25 * lim.logXSpan) : lim.xmin + 0.25 * lim.xSpan);
-      const x2Val = cCfg.x2 !== undefined
-        ? cCfg.x2
-        : (lim.isLogX ? Math.pow(10, lim.logXmin + 0.75 * lim.logXSpan) : lim.xmin + 0.75 * lim.xSpan);
-      cCfg.x1 = x1Val;
-      cCfg.x2 = x2Val;
-
-      const x1Frac = lim.isLogX
-        ? ((Math.log10(Math.max(1e-12, x1Val)) - lim.logXmin) / lim.logXSpan)
-        : ((x1Val - lim.xmin) / lim.xSpan);
-      const x2Frac = lim.isLogX
-        ? ((Math.log10(Math.max(1e-12, x2Val)) - lim.logXmin) / lim.logXSpan)
-        : ((x2Val - lim.xmin) / lim.xSpan);
-
-      const x1Px = Math.round(plotAbsLeft + x1Frac * lim.plotW);
-      const x2Px = Math.round(plotAbsLeft + x2Frac * lim.plotW);
-
-      state.plotCursors[plotId].x1 = createSingleXCursor(plotId, 'x1', x1Px, plotAbsTop, lim.plotH, '#00FFFF', 'X1');
-      state.plotCursors[plotId].x2 = createSingleXCursor(plotId, 'x2', x2Px, plotAbsTop, lim.plotH, '#00FFFF', 'X2');
-    }
-
-    if (mode === 'Y' || mode === 'XY') {
-      const y1Val = cCfg.y1 !== undefined
-        ? cCfg.y1
-        : (lim.isLogY ? Math.pow(10, lim.logYmin + 0.35 * lim.logYSpan) : lim.ymin + 0.35 * lim.ySpan);
-      const y2Val = cCfg.y2 !== undefined
-        ? cCfg.y2
-        : (lim.isLogY ? Math.pow(10, lim.logYmin + 0.65 * lim.logYSpan) : lim.ymin + 0.65 * lim.ySpan);
-      cCfg.y1 = y1Val;
-      cCfg.y2 = y2Val;
-
-      const y1Frac = lim.isLogY
-        ? ((Math.log10(Math.max(1e-12, y1Val)) - lim.logYmin) / lim.logYSpan)
-        : ((y1Val - lim.ymin) / lim.ySpan);
-      const y2Frac = lim.isLogY
-        ? ((Math.log10(Math.max(1e-12, y2Val)) - lim.logYmin) / lim.logYSpan)
-        : ((y2Val - lim.ymin) / lim.ySpan);
-
-      const y1Px = Math.round(plotAbsTop + lim.plotH - y1Frac * lim.plotH);
-      const y2Px = Math.round(plotAbsTop + lim.plotH - y2Frac * lim.plotH);
-
-      state.plotCursors[plotId].y1 = createSingleYCursor(plotId, 'y1', plotAbsLeft, y1Px, lim.plotW, '#FF00FF', 'Y1');
-      state.plotCursors[plotId].y2 = createSingleYCursor(plotId, 'y2', plotAbsLeft, y2Px, lim.plotW, '#FF00FF', 'Y2');
-    }
-
-    ES.updateCursorReadouts(cCfg, plotCfg);
-    ES.updateCursorInputFields(cCfg, plotCfg);
+    visibleItems.forEach((item) => {
+      const axis = (item.axis || 'X').toUpperCase();
+      const dashArr = lineStyleToDashArray(item.line_style);
+      if (axis === 'X') {
+        const val = Number.isFinite(item.value) ? item.value : (lim.xmin + 0.5 * lim.xSpan);
+        const frac = lim.isLogX
+          ? ((Math.log10(Math.max(1e-12, val)) - lim.logXmin) / lim.logXSpan)
+          : ((val - lim.xmin) / lim.xSpan);
+        const clamped = Math.max(0, Math.min(1, frac));
+        const xPx = Math.round(plotAbsLeft + clamped * lim.plotW);
+        state.plotCursors[plotId][item.id] = createSingleXCursor(
+          plotId, item.id, xPx, plotAbsTop, lim.plotH, item.color || '#00FFFF', item.label || item.id, dashArr
+        );
+      } else {
+        const val = Number.isFinite(item.value) ? item.value : (lim.ymin + 0.5 * lim.ySpan);
+        const frac = lim.isLogY
+          ? ((Math.log10(Math.max(1e-12, val)) - lim.logYmin) / lim.logYSpan)
+          : ((val - lim.ymin) / lim.ySpan);
+        const clamped = Math.max(0, Math.min(1, frac));
+        const yPx = Math.round(plotAbsTop + lim.plotH - clamped * lim.plotH);
+        state.plotCursors[plotId][item.id] = createSingleYCursor(
+          plotId, item.id, plotAbsLeft, yPx, lim.plotW, item.color || '#FF00FF', item.label || item.id, dashArr
+        );
+      }
+    });
   }
 
-  function createSingleXCursor(plotId, cursorId, left, top, height, color, label) {
+  function createSingleXCursor(plotId, cursorId, left, top, height, color, label, dashArray) {
     const line = new fabric.Line([0, 0, 0, height], {
-      stroke: color, strokeWidth: 1.6, strokeDashArray: [4, 3], selectable: false,
+      stroke: color,
+      strokeWidth: 1.6,
+      strokeDashArray: dashArray === undefined ? [5, 3] : dashArray,
+      selectable: false,
     });
 
+    const boxW = Math.max(28, String(label).length * 8 + 12);
     const flagBox = new fabric.Rect({
-      left: -14, top: -18, width: 28, height: 18,
+      left: -boxW / 2, top: -18, width: boxW, height: 18,
       fill: color, rx: 4, ry: 4, selectable: false,
     });
 
-    const flagTxt = new fabric.Text(label, {
+    const flagTxt = new fabric.Text(String(label), {
       left: 0, top: -17, fontSize: 12, originX: 'center',
       fill: '#000000', fontFamily: 'Segoe UI, sans-serif', fontWeight: 'bold', selectable: false,
     });
@@ -108,23 +153,27 @@
     return group;
   }
 
-  function createSingleYCursor(plotId, cursorId, left, top, width, color, label) {
+  function createSingleYCursor(plotId, cursorId, left, top, width, color, label, dashArray) {
     const line = new fabric.Line([0, 0, width, 0], {
-      stroke: color, strokeWidth: 1.6, strokeDashArray: [4, 3], selectable: false,
+      stroke: color,
+      strokeWidth: 1.6,
+      strokeDashArray: dashArray === undefined ? [5, 3] : dashArray,
+      selectable: false,
     });
 
+    const boxW = Math.max(28, String(label).length * 8 + 12);
     const flagBox = new fabric.Rect({
-      left: -28, top: -9, width: 28, height: 18,
+      left: -boxW, top: -9, width: boxW, height: 18,
       fill: color, rx: 4, ry: 4, selectable: false,
     });
 
-    const flagTxt = new fabric.Text(label, {
-      left: -14, top: -8, fontSize: 12, originX: 'center',
+    const flagTxt = new fabric.Text(String(label), {
+      left: -boxW / 2, top: -8, fontSize: 12, originX: 'center',
       fill: '#000000', fontFamily: 'Segoe UI, sans-serif', fontWeight: 'bold', selectable: false,
     });
 
     const group = new fabric.Group([line, flagBox, flagTxt], {
-      left: left - 28, top,
+      left: left - boxW, top,
       originX: 'left', originY: 'center',
       hasControls: false, hasBorders: false,
       lockMovementX: true,
@@ -160,43 +209,50 @@
 
     const lim = plotW._currentLimits;
     const plotCfg = plotW.widgetConfig;
-    plotCfg.binding = plotCfg.binding || {};
-    plotCfg.binding.cursors = plotCfg.binding.cursors || {};
-    const cursors = plotCfg.binding.cursors;
+    const items = ensureCursorItems(plotCfg, lim);
+    const item = items.find((it) => it.id === cursorObj.cursorId);
+    if (!item) return;
 
     const plotAbsLeft = plotW.left + lim.padLeft;
     const plotAbsRight = plotAbsLeft + lim.plotW;
     const plotAbsTop = plotW.top + lim.padTop;
     const plotAbsBottom = plotAbsTop + lim.plotH;
 
+    let newVal = item.value;
     if (cursorObj.cursorType === 'X') {
       if (cursorObj.left < plotAbsLeft) cursorObj.left = plotAbsLeft;
       if (cursorObj.left > plotAbsRight) cursorObj.left = plotAbsRight;
       cursorObj.top = plotAbsTop - 18;
 
       const ratio = (cursorObj.left - plotAbsLeft) / lim.plotW;
-      const val = lim.isLogX
+      newVal = lim.isLogX
         ? Math.pow(10, lim.logXmin + ratio * lim.logXSpan)
         : lim.xmin + ratio * (lim.xmax - lim.xmin);
-
-      if (cursorObj.cursorId === 'x1') cursors.x1 = val;
-      if (cursorObj.cursorId === 'x2') cursors.x2 = val;
+      item.value = newVal;
+      if (item.id === 'x1') plotCfg.binding.cursors.x1 = newVal;
+      if (item.id === 'x2') plotCfg.binding.cursors.x2 = newVal;
     } else if (cursorObj.cursorType === 'Y') {
       if (cursorObj.top < plotAbsTop) cursorObj.top = plotAbsTop;
       if (cursorObj.top > plotAbsBottom) cursorObj.top = plotAbsBottom;
-      cursorObj.left = plotAbsLeft - 28;
+      const boxW = Math.max(28, String(item.label || item.id).length * 8 + 12);
+      cursorObj.left = plotAbsLeft - boxW;
 
       const ratio = (plotAbsBottom - cursorObj.top) / lim.plotH;
-      const val = lim.isLogY
+      newVal = lim.isLogY
         ? Math.pow(10, lim.logYmin + ratio * lim.logYSpan)
         : lim.ymin + ratio * (lim.ymax - lim.ymin);
-
-      if (cursorObj.cursorId === 'y1') cursors.y1 = val;
-      if (cursorObj.cursorId === 'y2') cursors.y2 = val;
+      item.value = newVal;
+      if (item.id === 'y1') plotCfg.binding.cursors.y1 = newVal;
+      if (item.id === 'y2') plotCfg.binding.cursors.y2 = newVal;
     }
 
-    ES.updateCursorReadouts(cursors, plotCfg);
-    ES.updateCursorInputFields(cursors, plotCfg);
+    // Обновляем поле значения в инспекторе без перерисовки DOM списка
+    const valInput = document.querySelector(`#plotCursorsList input[data-cursor-val-id="${item.id}"]`);
+    if (valInput) {
+      const unit = cursorObj.cursorType === 'X' ? (lim.xUnit || 'с') : (lim.yUnit || 'В');
+      valInput.value = formatSi(newVal, unit);
+    }
+
     updateAllCursorInfoWidgets(plotId);
     state.canvas.requestRenderAll();
   }
@@ -232,53 +288,119 @@
 
     const lines = [];
 
-    if (targetPlot?.binding?.cursors) {
-      const c = targetPlot.binding.cursors;
-      const mode = c.mode || 'OFF';
-      const tid = c.source || targetPlot.binding?.trace_ids?.[0];
-      const trace = tid ? findTrace(state.snapshot, tid) : null;
+    if (targetPlot) {
+      const plotSnapId = targetPlot.binding?.snapshot_id || cfg.binding?.snapshot_id;
+      const tid = targetPlot.binding?.cursors?.source || targetPlot.binding?.trace_ids?.[0];
+      let trace = null;
+      if (tid) {
+        trace = ES.resolveTraceRef
+          ? ES.resolveTraceRef(tid, plotSnapId)?.trace
+          : findTrace(state.snapshot, tid);
+      }
+      if (!trace && tid) {
+        const targetSnap = (plotSnapId && state.snapshots?.[plotSnapId]?.data) || state.snapshot;
+        trace = findTrace(targetSnap, tid);
+      }
       const xUnit = trace?.x_unit || 'с';
       const yUnit = trace?.y_unit || 'В';
 
-      if (mode !== 'OFF') {
-        const traceLabel = trace?.name || (tid ? tid.toUpperCase() : 'CH1');
+      const plotObj = state.canvas?.getObjects?.().find((o) => o.widgetId === targetPlot.widget_id);
+      const allItems = ensureCursorItems(targetPlot, plotObj?._currentLimits);
+      const hasFilter = Array.isArray(cfg.binding?.cursor_ids);
+      const enabledIds = hasFilter ? new Set(cfg.binding.cursor_ids) : null;
+
+      const shownCursors = allItems.filter((it) => {
+        if (it.visible === false) return false;
+        if (enabledIds) return enabledIds.has(it.id);
+        return true;
+      });
+
+      if (shownCursors.length > 0 || (Array.isArray(cfg.binding?.deltas) && cfg.binding.deltas.length > 0)) {
+        const traceLabel = trace?.name || (tid ? String(tid).toUpperCase() : 'CH1');
         lines.push({ text: `Канал: ${traceLabel}`, color: trace?.color || pal.text_secondary });
 
-        if (mode === 'X' || mode === 'XY') {
-          if (c.x1 !== undefined) {
-            const y1 = trace ? getTraceYAtX(trace, c.x1) : null;
-            const y1Str = y1 !== null ? ` (Y: ${formatSi(y1, yUnit)})` : '';
-            lines.push({ text: `X1: ${formatSi(c.x1, xUnit)}${y1Str}`, color: '#00FFFF' });
+        const resolveCursorTrace = (it) => {
+          const src = it.source;
+          if (!src) return { trace, custom: false, label: '' };
+          let tr = ES.resolveTraceRef ? ES.resolveTraceRef(src, plotSnapId)?.trace : null;
+          if (!tr) {
+            const targetSnap = (plotSnapId && state.snapshots?.[plotSnapId]?.data) || state.snapshot;
+            tr = findTrace(targetSnap, src);
           }
-          if (c.x2 !== undefined) {
-            const y2 = trace ? getTraceYAtX(trace, c.x2) : null;
-            const y2Str = y2 !== null ? ` (Y: ${formatSi(y2, yUnit)})` : '';
-            lines.push({ text: `X2: ${formatSi(c.x2, xUnit)}${y2Str}`, color: '#00FFFF' });
+          const lbl = tr?.name || String(src).toUpperCase();
+          return { trace: tr || trace, custom: true, label: lbl };
+        };
+
+        shownCursors.forEach((it) => {
+          const axis = (it.axis || 'X').toUpperCase();
+          const cTr = resolveCursorTrace(it);
+          const itemTrace = cTr.trace;
+          const itemXUnit = itemTrace?.x_unit || xUnit;
+          const itemYUnit = itemTrace?.y_unit || yUnit;
+          const srcTag = cTr.custom ? ` [${cTr.label}]` : '';
+
+          if (axis === 'X') {
+            const yAt = itemTrace ? getTraceYAtX(itemTrace, it.value) : null;
+            const yStr = yAt !== null ? ` (Y: ${formatSi(yAt, itemYUnit)})` : '';
+            lines.push({
+              text: `${it.label || it.id}${srcTag}: ${formatSi(it.value, itemXUnit)}${yStr}`,
+              color: it.color || '#00FFFF',
+            });
+          } else {
+            lines.push({
+              text: `${it.label || it.id}${srcTag}: ${formatSi(it.value, itemYUnit)}`,
+              color: it.color || '#FF00FF',
+            });
           }
-          if (c.x1 !== undefined && c.x2 !== undefined) {
-            const dx = Math.abs(c.x2 - c.x1);
-            lines.push({ text: `ΔX: ${formatSi(dx, xUnit)}`, color: '#38BDF8' });
-            if (xUnit === 'с' || xUnit === 's') {
-              lines.push({ text: `1/ΔX: ${dx > 0 ? formatFreq(1 / dx) : '-'}`, color: '#38BDF8' });
-            }
-          }
+        });
+
+        // Дельты между выбранными курсорами
+        let deltas = Array.isArray(cfg.binding?.deltas) ? cfg.binding.deltas : null;
+        if (!deltas && !hasFilter) {
+          // Совместимость со старым режимом: автоматическая дельта между первыми двумя X и Y курсорами
+          deltas = [];
+          const xCurs = shownCursors.filter((c) => (c.axis || 'X').toUpperCase() === 'X');
+          const yCurs = shownCursors.filter((c) => (c.axis || 'X').toUpperCase() === 'Y');
+          if (xCurs.length >= 2) deltas.push({ cursor_a: xCurs[0].id, cursor_b: xCurs[1].id, auto: true });
+          if (yCurs.length >= 2) deltas.push({ cursor_a: yCurs[0].id, cursor_b: yCurs[1].id, auto: true });
         }
 
-        if (mode === 'Y' || mode === 'XY') {
-          if (c.y1 !== undefined) lines.push({ text: `Y1: ${formatSi(c.y1, yUnit)}`, color: '#FF00FF' });
-          if (c.y2 !== undefined) lines.push({ text: `Y2: ${formatSi(c.y2, yUnit)}`, color: '#FF00FF' });
-          if (c.y1 !== undefined && c.y2 !== undefined) {
-            const dy = Math.abs(c.y2 - c.y1);
-            lines.push({ text: `ΔY: ${formatSi(dy, yUnit)}`, color: '#F43F5E' });
+        (deltas || []).forEach((d) => {
+          const ca = allItems.find((c) => c.id === d.cursor_a);
+          const cb = allItems.find((c) => c.id === d.cursor_b);
+          if (!ca || !cb) return;
+          const axA = (ca.axis || 'X').toUpperCase();
+          const axB = (cb.axis || 'X').toUpperCase();
+
+          const trA = resolveCursorTrace(ca).trace;
+          const trB = resolveCursorTrace(cb).trace;
+          const pairTag = d.auto ? '' : `(${cb.label || cb.id}-${ca.label || ca.id})`;
+          if (axA === 'X' && axB === 'X') {
+            const dx = Math.abs(cb.value - ca.value);
+            lines.push({ text: `ΔX${pairTag}: ${formatSi(dx, xUnit)}`, color: '#38BDF8' });
+            if (xUnit === 'с' || xUnit === 's') {
+              lines.push({ text: `1/ΔX${pairTag}: ${dx > 0 ? formatFreq(1 / dx) : '-'}`, color: '#38BDF8' });
+            }
+            if (trA && trB) {
+              const yA = getTraceYAtX(trA, ca.value);
+              const yB = getTraceYAtX(trB, cb.value);
+              if (yA !== null && yB !== null) {
+                lines.push({ text: `ΔY${pairTag}: ${formatSi(Math.abs(yB - yA), yUnit)}`, color: '#F43F5E' });
+              }
+            }
+          } else if (axA === 'Y' && axB === 'Y') {
+            const dy = Math.abs(cb.value - ca.value);
+            lines.push({ text: `ΔY${pairTag}: ${formatSi(dy, yUnit)}`, color: '#F43F5E' });
+          } else {
+            // Перекрёстная дельта X ↔ Y: расчёт по координате Y
+            const yA = axA === 'Y' ? ca.value : (trA ? getTraceYAtX(trA, ca.value) : null);
+            const yB = axB === 'Y' ? cb.value : (trB ? getTraceYAtX(trB, cb.value) : null);
+            if (yA !== null && yB !== null) {
+              const dy = Math.abs(yB - yA);
+              lines.push({ text: `ΔY${pairTag}: ${formatSi(dy, yUnit)}`, color: '#F43F5E' });
+            }
           }
-        } else if (mode === 'X' && trace && c.x1 !== undefined && c.x2 !== undefined) {
-          const y1 = getTraceYAtX(trace, c.x1);
-          const y2 = getTraceYAtX(trace, c.x2);
-          if (y1 !== null && y2 !== null) {
-            const dy = Math.abs(y2 - y1);
-            lines.push({ text: `ΔY: ${formatSi(dy, yUnit)}`, color: '#F43F5E' });
-          }
-        }
+        });
       }
     }
 
@@ -314,6 +436,8 @@
   }
 
   ES.cursors = {
+    lineStyleToDashArray,
+    ensureCursorItems,
     createPlotCursors,
     createSingleXCursor,
     createSingleYCursor,

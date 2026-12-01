@@ -107,7 +107,8 @@
     const [x, y, w] = cfg.rect;
     const style = cfg.style || {};
     const rawText = cfg.binding?.template_string ?? style.text ?? 'Новый текст';
-    const displayText = replacePlaceholders(rawText);
+    const snap = ES.getWidgetSnapshot ? ES.getWidgetSnapshot(cfg) : state.snapshot;
+    const displayText = replacePlaceholders(rawText, snap);
 
     const textbox = new fabric.Textbox(displayText, {
       left: x, top: y, width: w,
@@ -134,8 +135,9 @@
   function resolveMetricsTableRows(cfg) {
     const hasExplicitFields = Array.isArray(cfg.binding?.fields);
     const fields = hasExplicitFields ? cfg.binding.fields : [];
-    const metrics = state.snapshot?.metrics || {};
-    const vars = state.snapshot?.variables || {};
+    const snap = ES.getWidgetSnapshot ? ES.getWidgetSnapshot(cfg) : state.snapshot;
+    const metrics = snap?.metrics || {};
+    const vars = snap?.variables || {};
     const rows = [];
 
     if (hasExplicitFields) {

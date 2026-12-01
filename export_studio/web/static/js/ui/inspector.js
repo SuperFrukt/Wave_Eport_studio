@@ -59,6 +59,39 @@
     document.getElementById('sidebarTitle').textContent = 'Свойства холста';
   }
 
+  const SNAPSHOT_SUPPORTED_TYPES = new Set(['plot', 'metrics_table', 'text', 'cursor_info']);
+
+  function updateWidgetSnapshotSelect(members) {
+    const row = document.getElementById('widgetSnapshotRow');
+    const sel = document.getElementById('propWidgetSnapshot');
+    if (!row || !sel) return;
+
+    const allSupport = members.length > 0 && members.every((m) => SNAPSHOT_SUPPORTED_TYPES.has(m.widgetType));
+    if (!allSupport) {
+      row.style.display = 'none';
+      return;
+    }
+
+    row.style.display = '';
+    sel.innerHTML = '';
+
+    const defName = state.snapshots?.[state.activeSnapshotId]?.name || 'Основной';
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = `По умолчанию (${defName})`;
+    sel.appendChild(defOpt);
+
+    for (const [sid, entry] of Object.entries(state.snapshots || {})) {
+      const opt = document.createElement('option');
+      opt.value = sid;
+      opt.textContent = entry.name || sid;
+      sel.appendChild(opt);
+    }
+
+    const commonSid = commonValue(members, (m) => m.widgetConfig?.binding?.snapshot_id || '');
+    GS().setSelectValueWithMixed(sel, commonSid);
+  }
+
   function updateInspectorFromSelectedObject(obj) {
     const groupSec = document.getElementById('groupBoundsSection');
     const gs = GS();
@@ -90,6 +123,7 @@
         ? `Множество ${summary.commonType.toUpperCase()} (${members.length})`
         : `Множество (${members.length})`;
       document.getElementById('propWidgetTitle').value = commonValue(members, (m) => m.widgetConfig?.title || '');
+      updateWidgetSnapshotSelect(members);
 
       const getBounds = (m) => ES.interactions?.getObjectCanvasBounds?.(m) || {
         left: m.left,
@@ -141,6 +175,7 @@
         const cfg = obj.widgetConfig || {};
         document.getElementById('propWidgetId').value = obj.widgetId;
         document.getElementById('propWidgetTitle').value = cfg.title || '';
+    updateWidgetSnapshotSelect([obj]);
 
         document.getElementById('propWidgetX').value = Math.round(obj.left);
         document.getElementById('propWidgetY').value = Math.round(obj.top);
@@ -244,7 +279,7 @@
             document.querySelectorAll('#textFormattingGroup .btn-text-align').forEach(btn => {
               btn.classList.toggle('active', align !== gs.MIXED_VALUE && btn.getAttribute('data-align') === align);
             });
-            updatePlaceholderSelectOptions();
+            updatePlaceholderSelectOptions(members);
           } else if (widgetType === 'math') {
             document.getElementById('mathSpecificProps').style.display = 'block';
             const formula = commonValue(members, (m) => m.widgetConfig?.style?.formula || '');
@@ -312,10 +347,12 @@
           }
         }
 
-        function updatePlaceholderSelectOptions() {
+        function updatePlaceholderSelectOptions(members) {
           const sel = document.getElementById('selectPlaceholder');
           if (!sel) return;
-          const vars = state.snapshot?.variables || {};
+          const cfg = members && members[0] ? members[0].widgetConfig : null;
+          const snap = ES.getWidgetSnapshot ? ES.getWidgetSnapshot(cfg) : state.snapshot;
+          const vars = snap?.variables || {};
           sel.innerHTML = '<option value="">-- Выберите переменную --</option>';
           for (const [k, v] of Object.entries(vars)) {
             const opt = document.createElement('option');
@@ -344,8 +381,11 @@
             const members = normalizeMembers(cfgOrMembers);
             if (members.length === 0) return;
 
-            const metrics = state.snapshot?.metrics || {};
-            const vars = state.snapshot?.variables || {};
+            const primarySnap = ES.getWidgetSnapshot
+              ? ES.getWidgetSnapshot(members[0].widgetConfig)
+              : state.snapshot;
+            const metrics = primarySnap?.metrics || {};
+            const vars = primarySnap?.variables || {};
             const defaultMetricKeys = Object.keys(metrics);
             members.forEach((m) => {
               m.widgetConfig = m.widgetConfig || {};
@@ -449,117 +489,490 @@
                 const members = normalizeMembers(cfgOrMembers);
                 if (members.length === 0) return;
 
-                if (state.snapshot?.traces) {
-                  for (const [tid, trace] of Object.entries(state.snapshot.traces)) {
-                    const row = document.createElement('div');
-                    row.className = 'trace-row-edit';
-                    const chkState = commonArrayMembership(members, (m) => m.widgetConfig?.binding?.trace_ids || [], tid);
+                // Собираем уникальные добавленные кривые по всем выделенным графикам
+                const addedKeys = [];
+                members.forEach((m) => {
+                  (m.widgetConfig?.binding?.trace_ids || []).forEach((k) => {
+                    if (!addedKeys.includes(k)) addedKeys.push(k);
+                  });
+                });
 
-                    row.innerHTML = `
-          <input type="checkbox" value="${tid}" style="cursor:pointer;">
-          <span class="color-dot" style="background:${trace.color || '#00E5FF'};flex-shrink:0;"></span>
-          <input type="text" class="trace-name-input" value="${trace.name || tid}" title="Отредактируйте название кривой">
-        `;
-
-                      const chk = row.querySelector('input[type="checkbox"]');
-                      GS().setCheckboxWithMixed(chk, chkState);
-
-                      chk.addEventListener('change', (e) => {
-                        const checked = e.target.checked;
-                        GS().applyToActive((m) => {
-                          m.widgetConfig.binding = m.widgetConfig.binding || {};
-                          const arr = m.widgetConfig.binding.trace_ids || [];
-                          if (checked) {
-                            if (!arr.includes(tid)) arr.push(tid);
-                          } else {
-                            const idx = arr.indexOf(tid);
-                            if (idx >= 0) arr.splice(idx, 1);
-                          }
-                          m.widgetConfig.binding.trace_ids = arr;
-                          return 'rebuild';
-                        }, { expectedType: 'plot', rebuild: true });
-                      });
-
-                      row.querySelector('.trace-name-input').addEventListener('input', (e) => {
-                        trace.name = e.target.value;
-                        GS().applyToActive(() => 'rebuild', { expectedType: 'plot', rebuild: true, saveUndo: false });
-                      });
-
-                      listEl.appendChild(row);
-                    }
-    }
+                if (addedKeys.length === 0) {
+                  listEl.innerHTML = '<div style="font-size:11px;color:#94A3B8;padding:6px 4px;">Нет добавленных кривых. Нажмите «+ Добавить».</div>';
+                  return;
                 }
+
+                addedKeys.forEach((traceKey) => {
+                  const primarySnapId = members[0].widgetConfig?.binding?.snapshot_id || state.activeSnapshotId;
+                  const resolved = ES.resolveTraceRef
+                    ? ES.resolveTraceRef(traceKey, primarySnapId)
+                    : { trace: state.snapshot?.traces?.[traceKey], isExternal: false, snapshotName: '' };
+                  const trace = resolved?.trace;
+                  if (!trace) return;
+
+                  const isHidden = members.every((m) => (m.widgetConfig?.binding?.hidden_trace_ids || []).includes(traceKey));
+                  const customStyle = members[0].widgetConfig?.binding?.trace_styles?.[traceKey] || {};
+                  const curColor = customStyle.color || trace.color || '#00E5FF';
+                  const curLineStyle = customStyle.line_style || trace.line_style || 'solid';
+                  const displayName = trace.name || resolved.traceId || traceKey;
+                  const tooltip = resolved.isExternal && resolved.snapshotName
+                    ? `${displayName} [${resolved.snapshotName}]`
+                    : displayName;
+
+                  const row = document.createElement('div');
+                  row.className = `trace-added-row${isHidden ? ' is-hidden-trace' : ''}`;
+
+                  const visBtn = document.createElement('button');
+                  visBtn.type = 'button';
+                  visBtn.className = `snap-icon-btn${isHidden ? '' : ' active'}`;
+                  visBtn.textContent = isHidden ? '🚫' : '👁';
+                  visBtn.title = isHidden ? 'Показать кривую на графике' : 'Временно скрыть кривую';
+                  visBtn.addEventListener('click', () => {
+                    GS().applyToActive((m) => {
+                      m.widgetConfig.binding = m.widgetConfig.binding || {};
+                      const hidden = m.widgetConfig.binding.hidden_trace_ids || [];
+                      const idx = hidden.indexOf(traceKey);
+                      if (isHidden) {
+                        if (idx >= 0) hidden.splice(idx, 1);
+                      } else {
+                        if (idx < 0) hidden.push(traceKey);
+                      }
+                      m.widgetConfig.binding.hidden_trace_ids = hidden;
+                      return 'rebuild';
+                    }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                  });
+
+                  const colorIn = document.createElement('input');
+                  colorIn.type = 'color';
+                  colorIn.className = 'trace-color-input';
+                  colorIn.value = curColor;
+                  colorIn.title = 'Цвет кривой';
+                  colorIn.addEventListener('input', (e) => {
+                    const col = e.target.value;
+                    GS().applyToActive((m) => {
+                      m.widgetConfig.binding = m.widgetConfig.binding || {};
+                      m.widgetConfig.binding.trace_styles = m.widgetConfig.binding.trace_styles || {};
+                      m.widgetConfig.binding.trace_styles[traceKey] = {
+                        ...(m.widgetConfig.binding.trace_styles[traceKey] || {}),
+                        color: col,
+                      };
+                      return 'rebuild';
+                    }, { expectedType: 'plot', rebuild: true, skipInspector: true });
+                  });
+
+                  const styleSel = document.createElement('select');
+                  styleSel.className = 'trace-style-select';
+                  styleSel.title = 'Тип линии';
+                  [
+                    ['solid', '───'],
+                    ['dashed', '- - -'],
+                    ['dotted', '····'],
+                    ['dashdot', '-·-·'],
+                  ].forEach(([val, lbl]) => {
+                    const opt = document.createElement('option');
+                    opt.value = val;
+                    opt.textContent = lbl;
+                    if (val === curLineStyle || (val === 'solid' && curLineStyle === '-') || (val === 'dashed' && curLineStyle === '--') || (val === 'dotted' && curLineStyle === ':') || (val === 'dashdot' && curLineStyle === '-.')) {
+                      opt.selected = true;
+                    }
+                    styleSel.appendChild(opt);
+                  });
+                  styleSel.addEventListener('change', (e) => {
+                    const ls = e.target.value;
+                    GS().applyToActive((m) => {
+                      m.widgetConfig.binding = m.widgetConfig.binding || {};
+                      m.widgetConfig.binding.trace_styles = m.widgetConfig.binding.trace_styles || {};
+                      m.widgetConfig.binding.trace_styles[traceKey] = {
+                        ...(m.widgetConfig.binding.trace_styles[traceKey] || {}),
+                        line_style: ls,
+                      };
+                      return 'rebuild';
+                    }, { expectedType: 'plot', rebuild: true });
+                  });
+
+                  const nameIn = document.createElement('input');
+                  nameIn.type = 'text';
+                  nameIn.className = 'trace-name-input';
+                  nameIn.value = displayName;
+                  nameIn.title = tooltip;
+                  nameIn.addEventListener('input', (e) => {
+                    trace.name = e.target.value;
+                    GS().applyToActive(() => 'rebuild', { expectedType: 'plot', rebuild: true, saveUndo: false, skipInspector: true });
+                  });
+
+                  const delBtn = document.createElement('button');
+                  delBtn.type = 'button';
+                  delBtn.className = 'snap-icon-btn danger';
+                  delBtn.textContent = '✕';
+                  delBtn.title = 'Удалить кривую с графика';
+                  delBtn.addEventListener('click', () => {
+                    GS().applyToActive((m) => {
+                      m.widgetConfig.binding = m.widgetConfig.binding || {};
+                      m.widgetConfig.binding.trace_ids = (m.widgetConfig.binding.trace_ids || []).filter((k) => k !== traceKey);
+                      if (Array.isArray(m.widgetConfig.binding.hidden_trace_ids)) {
+                        m.widgetConfig.binding.hidden_trace_ids = m.widgetConfig.binding.hidden_trace_ids.filter((k) => k !== traceKey);
+                      }
+                      return 'rebuild';
+                    }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                  });
+
+                  row.appendChild(visBtn);
+                  row.appendChild(colorIn);
+                  row.appendChild(styleSel);
+                  row.appendChild(nameIn);
+                  row.appendChild(delBtn);
+                  listEl.appendChild(row);
+                });
+              }
+
+              let _tracePickerSelected = null;
+
+              function addSelectedTraceToActivePlots(selInfo) {
+                if (!selInfo) return;
+                const { snapshotId, traceId } = selInfo;
+                GS().applyToActive((m) => {
+                  m.widgetConfig.binding = m.widgetConfig.binding || {};
+                  const plotSnapId = m.widgetConfig.binding.snapshot_id || state.activeSnapshotId;
+                  const traceKey = (snapshotId === plotSnapId) ? traceId : `${snapshotId}:${traceId}`;
+                  const arr = m.widgetConfig.binding.trace_ids || [];
+                  if (!arr.includes(traceKey)) arr.push(traceKey);
+                  m.widgetConfig.binding.trace_ids = arr;
+                  if (Array.isArray(m.widgetConfig.binding.hidden_trace_ids)) {
+                    m.widgetConfig.binding.hidden_trace_ids = m.widgetConfig.binding.hidden_trace_ids.filter((k) => k !== traceKey);
+                  }
+                  return 'rebuild';
+                }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                ES.showStatus?.(`Кривая добавлена на график: ${traceId}`);
+              }
+
+              function closeTracePickerModal() {
+                const modal = document.getElementById('tracePickerModal');
+                if (modal) modal.style.display = 'none';
+                _tracePickerSelected = null;
+              }
+
+              function openTracePickerModal() {
+                const modal = document.getElementById('tracePickerModal');
+                const treeEl = document.getElementById('tracePickerTree');
+                const addBtn = document.getElementById('btnTracePickerAdd');
+                if (!modal || !treeEl || !addBtn) return;
+
+                _tracePickerSelected = null;
+                addBtn.disabled = true;
+                treeEl.innerHTML = '';
+
+                const snapshotsMap = state.snapshots || {};
+                const sids = Object.keys(snapshotsMap);
+                if (sids.length === 0 && state.snapshot) {
+                  snapshotsMap.snap_1 = { snapshot_id: 'snap_1', name: 'Основной снимок', data: state.snapshot };
+                  sids.push('snap_1');
+                }
+
+                sids.forEach((sid, idx) => {
+                  const entry = snapshotsMap[sid];
+                  const traces = Object.entries(entry?.data?.traces || {});
+                  const grp = document.createElement('div');
+                  grp.className = `tp-snap-group${idx > 0 && sid !== state.activeSnapshotId ? ' collapsed' : ''}`;
+
+                  const hdr = document.createElement('div');
+                  hdr.className = 'tp-snap-header';
+                  const arrow = document.createElement('span');
+                  arrow.textContent = grp.classList.contains('collapsed') ? '▸' : '▾';
+                  const title = document.createElement('span');
+                  title.textContent = `${sid === state.activeSnapshotId ? '★ ' : ''}${entry.name || sid}`;
+                  const cnt = document.createElement('span');
+                  cnt.className = 'snap-mgr-count';
+                  cnt.style.marginLeft = 'auto';
+                  cnt.textContent = `${traces.length}`;
+
+                  hdr.appendChild(arrow);
+                  hdr.appendChild(title);
+                  hdr.appendChild(cnt);
+                  hdr.addEventListener('click', () => {
+                    const collapsed = grp.classList.toggle('collapsed');
+                    arrow.textContent = collapsed ? '▸' : '▾';
+                  });
+
+                  const children = document.createElement('div');
+                  children.className = 'tp-snap-children';
+
+                  if (traces.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.style.cssText = 'font-size:11px;color:#64748B;padding:6px 8px;';
+                    empty.textContent = 'Нет сигналов в этом снимке';
+                    children.appendChild(empty);
+                  } else {
+                    traces.forEach(([tid, tr]) => {
+                      const item = document.createElement('div');
+                      item.className = 'tp-trace-item';
+                      item.innerHTML = `
+                        <span class="color-dot" style="background:${tr.color || '#00E5FF'};flex-shrink:0;"></span>
+                        <span>${tr.name || tid}</span>
+                        <span class="tp-trace-meta">${(tr.x_data || []).length} pts · ${tr.y_unit || 'В'}</span>
+                      `;
+                      item.addEventListener('click', () => {
+                        treeEl.querySelectorAll('.tp-trace-item.selected').forEach((el) => el.classList.remove('selected'));
+                        item.classList.add('selected');
+                        _tracePickerSelected = { snapshotId: sid, traceId: tid };
+                        addBtn.disabled = false;
+                      });
+                      item.addEventListener('dblclick', () => {
+                        addSelectedTraceToActivePlots({ snapshotId: sid, traceId: tid });
+                      });
+                      children.appendChild(item);
+                    });
+                  }
+
+                  grp.appendChild(hdr);
+                  grp.appendChild(children);
+                  treeEl.appendChild(grp);
+                });
+
+                addBtn.onclick = () => addSelectedTraceToActivePlots(_tracePickerSelected);
+                modal.style.display = 'flex';
+              }
+
+                  function getAddedPlotTraceSources(plotCfg) {
+                    const traceIds = plotCfg?.binding?.trace_ids || [];
+                    const plotSnapId = plotCfg?.binding?.snapshot_id;
+                    const sources = [];
+                    traceIds.forEach((traceKey) => {
+                      const resolved = ES.resolveTraceRef
+                        ? ES.resolveTraceRef(traceKey, plotSnapId)
+                        : { trace: state.snapshot?.traces?.[traceKey], isExternal: false, snapshotName: '', traceId: traceKey };
+                      const tr = resolved?.trace;
+                      if (!tr) return;
+                      const baseLabel = tr.name || String(resolved.traceId || traceKey).toUpperCase();
+                      const label = resolved.isExternal && resolved.snapshotName
+                        ? `${baseLabel} [${resolved.snapshotName}]`
+                        : baseLabel;
+                      sources.push({ value: traceKey, label });
+                    });
+                    return sources;
+                  }
 
                   function updatePlotCursorsUI(cfgOrMembers) {
                     const members = normalizeMembers(cfgOrMembers);
                     if (members.length === 0) return;
                     const gs = GS();
 
-                    const mode = commonValue(members, (m) => m.widgetConfig?.binding?.cursors?.mode || 'OFF');
-                    document.querySelectorAll('#cursorModeGroup .btn-seg').forEach(btn => {
-                      btn.classList.toggle('active', mode !== gs.MIXED_VALUE && btn.getAttribute('data-mode') === mode);
-                    });
-
+                    const primaryCfg = members[0].widgetConfig || {};
                     const srcSel = document.getElementById('selectCursorSource');
                     srcSel.innerHTML = '';
+                    const addedSources = getAddedPlotTraceSources(primaryCfg);
                     const currentSrc = commonValue(members, (m) => {
                       const c = m.widgetConfig?.binding?.cursors || {};
-                      return (c.source || m.widgetConfig?.binding?.trace_ids?.[0] || 'ch1').toLowerCase();
+                      return c.source || m.widgetConfig?.binding?.trace_ids?.[0] || '';
                     });
 
-                    if (state.snapshot?.traces) {
-                      for (const [tid, trace] of Object.entries(state.snapshot.traces)) {
+                    if (addedSources.length === 0) {
+                      const opt = document.createElement('option');
+                      opt.value = '';
+                      opt.textContent = '-- Нет добавленных кривых --';
+                      srcSel.appendChild(opt);
+                    } else {
+                      addedSources.forEach((src) => {
                         const opt = document.createElement('option');
-                        opt.value = tid;
-                        opt.textContent = trace.name ? `${tid.toUpperCase()} (${trace.name})` : tid.toUpperCase();
+                        opt.value = src.value;
+                        opt.textContent = src.label;
                         srcSel.appendChild(opt);
-                      }
+                      });
                     }
                     gs.setSelectValueWithMixed(srcSel, currentSrc);
 
-                    if (members.length === 1) {
-                      const cfg = members[0].widgetConfig || {};
-                      updateCursorReadouts(cfg.binding?.cursors || {}, cfg);
-                      updateCursorInputFields(cfg.binding?.cursors || {}, cfg);
-                    } else {
-                      updateCursorReadoutsMulti(members);
-                      updateCursorInputFieldsMulti(members);
+                    renderPlotCursorsList(members);
+                  }
+
+                  function renderPlotCursorsList(members) {
+                    const listEl = document.getElementById('plotCursorsList');
+                    if (!listEl) return;
+                    listEl.innerHTML = '';
+                    const primaryObj = members[0];
+                    const primaryCfg = primaryObj.widgetConfig || {};
+                    const lim = primaryObj._currentLimits;
+                    const items = ES.cursors?.ensureCursorItems?.(primaryCfg, lim) || [];
+
+                    if (items.length === 0) {
+                      listEl.innerHTML = '<div style="font-size:11px;color:#94A3B8;padding:6px 4px;">Нет курсоров. Нажмите «+ X» или «+ Y».</div>';
+                      return;
                     }
-                  }
 
-                  function updateCursorReadoutsMulti(members) {
-                    const ids = ['readoutX1Y', 'readoutX2Y', 'readoutDx', 'readoutInvDx', 'readoutDy'];
-                    const allOff = members.every((m) => (m.widgetConfig?.binding?.cursors?.mode || 'OFF') === 'OFF');
-                    ids.forEach((id) => {
-                      const el = document.getElementById(id);
-                      if (el) el.textContent = allOff ? '-' : '*';
-                    });
-                  }
+                    const xUnit = lim?.xUnit || 'с';
+                    const yUnit = lim?.yUnit || 'В';
+                    const availableSources = getAddedPlotTraceSources(primaryCfg);
 
-                  function updateCursorInputFieldsMulti(members) {
-                    const gs = GS();
-                    const getUnit = (m, axis) => {
-                      const cfg = m.widgetConfig || {};
-                      const tid = cfg.binding?.cursors?.source || cfg.binding?.trace_ids?.[0];
-                      const tr = tid && state.snapshot?.traces ? findTrace(state.snapshot, tid) : null;
-                      return axis === 'x' ? (tr?.x_unit || 'с') : (tr?.y_unit || 'В');
-                    };
-                    const fields = [
-                      ['cursorX1Input', 'x1', 'x'],
-                      ['cursorX2Input', 'x2', 'x'],
-                      ['cursorY1Input', 'y1', 'y'],
-                      ['cursorY2Input', 'y2', 'y'],
-                    ];
-                    fields.forEach(([elId, key, axis]) => {
-                      const el = document.getElementById(elId);
-                      if (!el) return;
-                      const val = commonValue(members, (m) => {
-                        const v = m.widgetConfig?.binding?.cursors?.[key];
-                        return v !== undefined ? formatSi(v, getUnit(m, axis)) : '';
+                    items.forEach((item) => {
+                      const axis = (item.axis || 'X').toUpperCase();
+                      const isVis = item.visible !== false;
+                      const unit = axis === 'X' ? xUnit : yUnit;
+
+                      const card = document.createElement('div');
+                      card.className = `cursor-item-card${isVis ? '' : ' is-hidden-trace'}`;
+
+                      const row = document.createElement('div');
+                      row.className = 'cursor-item-top';
+
+                      const visBtn = document.createElement('button');
+                      visBtn.type = 'button';
+                      visBtn.className = `snap-icon-btn${isVis ? ' active' : ''}`;
+                      visBtn.textContent = isVis ? '👁' : '🚫';
+                      visBtn.title = isVis ? 'Скрыть курсор' : 'Показать курсор';
+                      visBtn.addEventListener('click', () => {
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.visible = !isVis;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                        ES.cursors?.updateAllCursorInfoWidgets?.(primaryCfg.widget_id);
                       });
-                      el.value = val === gs.MIXED_VALUE ? '*' : val;
+
+                      const badge = document.createElement('span');
+                      badge.className = `cursor-axis-badge ${axis === 'X' ? 'axis-x' : 'axis-y'}`;
+                      badge.textContent = axis;
+
+                      const lblIn = document.createElement('input');
+                      lblIn.type = 'text';
+                      lblIn.className = 'cursor-label-input';
+                      lblIn.value = item.label || item.id;
+                      lblIn.title = 'Метка курсора';
+                      lblIn.addEventListener('change', (e) => {
+                        const nextLbl = e.target.value.trim() || item.id;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.label = nextLbl;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                        ES.cursors?.updateAllCursorInfoWidgets?.(primaryCfg.widget_id);
+                      });
+
+                      const colorIn = document.createElement('input');
+                      colorIn.type = 'color';
+                      colorIn.className = 'trace-color-input';
+                      colorIn.value = item.color || (axis === 'X' ? '#00FFFF' : '#FF00FF');
+                      colorIn.title = 'Цвет курсора';
+                      colorIn.addEventListener('input', (e) => {
+                        const col = e.target.value;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.color = col;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true, skipInspector: true });
+                        ES.cursors?.updateAllCursorInfoWidgets?.(primaryCfg.widget_id);
+                      });
+
+                      const styleSel = document.createElement('select');
+                      styleSel.className = 'trace-style-select';
+                      styleSel.style.width = '54px';
+                      styleSel.title = 'Стиль линии';
+                      [
+                        ['solid', '───'],
+                        ['dashed', '- - -'],
+                        ['dotted', '····'],
+                        ['dashdot', '-·-·'],
+                      ].forEach(([val, lbl]) => {
+                        const opt = document.createElement('option');
+                        opt.value = val;
+                        opt.textContent = lbl;
+                        if ((item.line_style || 'dashed') === val) opt.selected = true;
+                        styleSel.appendChild(opt);
+                      });
+                      styleSel.addEventListener('change', (e) => {
+                        const ls = e.target.value;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.line_style = ls;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true });
+                      });
+
+                      const valIn = document.createElement('input');
+                      valIn.type = 'text';
+                      valIn.className = 'cursor-val-input';
+                      valIn.setAttribute('data-cursor-val-id', item.id);
+                      valIn.value = formatSi(item.value ?? 0, unit);
+                      valIn.title = 'Положение курсора (поддерживает СИ-приставки)';
+                      valIn.addEventListener('change', (e) => {
+                        const parsed = ES.utils.parseEngineeringNumber(e.target.value);
+                        if (parsed === null) {
+                          valIn.value = formatSi(item.value ?? 0, unit);
+                          return;
+                        }
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.value = parsed;
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                        ES.cursors?.updateAllCursorInfoWidgets?.(primaryCfg.widget_id);
+                      });
+
+                      const delBtn = document.createElement('button');
+                      delBtn.type = 'button';
+                      delBtn.className = 'snap-icon-btn danger';
+                      delBtn.textContent = '✕';
+                      delBtn.title = 'Удалить курсор';
+                      delBtn.addEventListener('click', () => {
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          m.widgetConfig.binding.cursors.items = list.filter((c) => c.id !== item.id);
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+                        ES.cursors?.updateAllCursorInfoWidgets?.(primaryCfg.widget_id);
+                      });
+
+                      row.appendChild(visBtn);
+                      row.appendChild(badge);
+                      row.appendChild(lblIn);
+                      row.appendChild(colorIn);
+                      row.appendChild(styleSel);
+                      row.appendChild(valIn);
+                      row.appendChild(delBtn);
+
+                      const bottomRow = document.createElement('div');
+                      bottomRow.className = 'cursor-item-bottom';
+                      const srcLbl = document.createElement('span');
+                      srcLbl.textContent = 'Канал:';
+                      const srcSel = document.createElement('select');
+                      srcSel.className = 'cursor-source-select';
+                      srcSel.title = 'Канал привязки для этого курсора';
+
+                      const defOpt = document.createElement('option');
+                      defOpt.value = '';
+                      defOpt.textContent = 'По умолчанию (графика)';
+                      srcSel.appendChild(defOpt);
+                      availableSources.forEach((src) => {
+                        const opt = document.createElement('option');
+                        opt.value = src.value;
+                        opt.textContent = src.label;
+                        if ((item.source || '') === src.value) opt.selected = true;
+                        srcSel.appendChild(opt);
+                      });
+                      srcSel.addEventListener('change', (e) => {
+                        const val = e.target.value;
+                        GS().applyToActive((m) => {
+                          const list = ES.cursors?.ensureCursorItems?.(m.widgetConfig, m._currentLimits) || [];
+                          const target = list.find((c) => c.id === item.id);
+                          if (target) target.source = val || '';
+                          return 'rebuild';
+                        }, { expectedType: 'plot', rebuild: true });
+                        ES.cursors?.updateAllCursorInfoWidgets?.(primaryCfg.widget_id);
+                      });
+
+                      bottomRow.appendChild(srcLbl);
+                      bottomRow.appendChild(srcSel);
+
+                      card.appendChild(row);
+                      card.appendChild(bottomRow);
+                      listEl.appendChild(card);
                     });
                   }
+
+                  function updateCursorReadouts() {}
+                  function updateCursorInputFields() {}
 
                   function updateCursorReadouts(cCfg, plotCfg) {
                     const x1yEl = document.getElementById('readoutX1Y');
@@ -709,8 +1122,123 @@
                             m.widgetConfig.binding = m.widgetConfig.binding || {};
                             m.widgetConfig.binding.plot_id = val;
                             return 'rebuild';
-                          }, { expectedType: 'cursor_info', rebuild: true });
+                          }, { expectedType: 'cursor_info', rebuild: true, updateInspector: true });
                         };
+
+                        updateCursorInfoDetailsUI(members);
+                      }
+
+                      function updateCursorInfoDetailsUI(members) {
+                        const cursListEl = document.getElementById('cursorInfoCursorsList');
+                        const deltasListEl = document.getElementById('cursorInfoDeltasList');
+                        const selA = document.getElementById('selectDeltaCursorA');
+                        const selB = document.getElementById('selectDeltaCursorB');
+                        if (!cursListEl || !deltasListEl || !selA || !selB) return;
+
+                        cursListEl.innerHTML = '';
+                        deltasListEl.innerHTML = '';
+                        selA.innerHTML = '';
+                        selB.innerHTML = '';
+
+                        const primaryCfg = members[0].widgetConfig || {};
+                        const targetPlotId = primaryCfg.binding?.plot_id;
+                        const targetPlotCfg = (state.template?.widgets || []).find((w) => w.widget_id === targetPlotId)
+                          || (state.template?.widgets || []).find((w) => w.widget_type === 'plot');
+
+                        if (!targetPlotCfg) {
+                          cursListEl.innerHTML = '<div style="font-size:11px;color:#94A3B8;padding:4px;">Нет целевого графика</div>';
+                          return;
+                        }
+
+                        const plotObj = state.canvas?.getObjects?.().find((o) => o.widgetId === targetPlotCfg.widget_id);
+                        const allCursors = ES.cursors?.ensureCursorItems?.(targetPlotCfg, plotObj?._currentLimits) || [];
+
+                        if (allCursors.length === 0) {
+                          cursListEl.innerHTML = '<div style="font-size:11px;color:#94A3B8;padding:4px;">На графике нет курсоров</div>';
+                        } else {
+                          allCursors.forEach((c) => {
+                            const row = document.createElement('label');
+                            row.className = 'metrics-field-item';
+                            const chkState = commonArrayMembership(
+                              members,
+                              (m) => {
+                                const b = m.widgetConfig?.binding || {};
+                                return Array.isArray(b.cursor_ids) ? b.cursor_ids : allCursors.map((x) => x.id);
+                              },
+                              c.id
+                            );
+                            row.innerHTML = `
+                              <span class="metrics-field-left">
+                                <input type="checkbox" value="${c.id}">
+                                <span class="cursor-axis-badge ${c.axis === 'Y' ? 'axis-y' : 'axis-x'}">${c.axis || 'X'}</span>
+                                <span class="metrics-field-name">${c.label || c.id}</span>
+                              </span>
+                            `;
+                            const chk = row.querySelector('input[type="checkbox"]');
+                            GS().setCheckboxWithMixed(chk, chkState);
+                            chk.addEventListener('change', (e) => {
+                              const checked = e.target.checked;
+                              GS().applyToActive((m) => {
+                                m.widgetConfig.binding = m.widgetConfig.binding || {};
+                                if (!Array.isArray(m.widgetConfig.binding.cursor_ids)) {
+                                  m.widgetConfig.binding.cursor_ids = allCursors.map((x) => x.id);
+                                }
+                                const arr = m.widgetConfig.binding.cursor_ids;
+                                const idx = arr.indexOf(c.id);
+                                if (checked) {
+                                  if (idx < 0) arr.push(c.id);
+                                } else {
+                                  if (idx >= 0) arr.splice(idx, 1);
+                                }
+                                return 'rebuild';
+                              }, { expectedType: 'cursor_info', rebuild: true });
+                            });
+                            cursListEl.appendChild(row);
+
+                            const optA = document.createElement('option');
+                            optA.value = c.id;
+                            optA.textContent = `${c.label || c.id} (${c.axis || 'X'})`;
+                            selA.appendChild(optA);
+
+                            const optB = document.createElement('option');
+                            optB.value = c.id;
+                            optB.textContent = `${c.label || c.id} (${c.axis || 'X'})`;
+                            selB.appendChild(optB);
+                          });
+                          if (allCursors.length >= 2) {
+                            selB.selectedIndex = 1;
+                          }
+                        }
+
+                        // Список добавленных дельт
+                        const deltas = primaryCfg.binding?.deltas || [];
+                        if (deltas.length === 0) {
+                          deltasListEl.innerHTML = '<div style="font-size:11px;color:#94A3B8;padding:4px;">Нет добавленных дельт</div>';
+                        } else {
+                          deltas.forEach((d, dIdx) => {
+                            const ca = allCursors.find((c) => c.id === d.cursor_a);
+                            const cb = allCursors.find((c) => c.id === d.cursor_b);
+                            const labelText = `Δ (${cb ? (cb.label || cb.id) : d.cursor_b} − ${ca ? (ca.label || ca.id) : d.cursor_a})`;
+                            const row = document.createElement('div');
+                            row.className = 'trace-added-row';
+                            row.innerHTML = `<span style="flex:1;font-size:12px;color:#E2E8F0;">${labelText}</span>`;
+                            const delBtn = document.createElement('button');
+                            delBtn.type = 'button';
+                            delBtn.className = 'snap-icon-btn danger';
+                            delBtn.textContent = '✕';
+                            delBtn.title = 'Удалить дельту';
+                            delBtn.addEventListener('click', () => {
+                              GS().applyToActive((m) => {
+                                m.widgetConfig.binding = m.widgetConfig.binding || {};
+                                const arr = m.widgetConfig.binding.deltas || [];
+                                m.widgetConfig.binding.deltas = arr.filter((_, idx) => idx !== dIdx);
+                                return 'rebuild';
+                              }, { expectedType: 'cursor_info', rebuild: true, updateInspector: true });
+                            });
+                            row.appendChild(delBtn);
+                            deltasListEl.appendChild(row);
+                          });
+                        }
                       }
 
                       function refreshWidget(widgetId, keepSelection = true) {
@@ -764,5 +1292,7 @@
                         updatePlotLimitsUI,
                         updateCursorInfoTargetSelect,
                         refreshWidget,
+                        openTracePickerModal,
+                        closeTracePickerModal,
                       };
                     }) ();

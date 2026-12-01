@@ -73,10 +73,55 @@
     };
 
     if (menuId === 'file') {
+      const recentList = ES.state?.recentProjects || [];
+      const recentSubmenu = recentList.length > 0
+        ? [
+            ...recentList.map((item) => ({
+              type: 'command',
+              icon: '📄',
+              label: item.name || item.path,
+              onClick: () => {
+                closeMenu();
+                ES.openProject?.(item.path);
+              },
+            })),
+            { type: 'separator' },
+            {
+              type: 'command',
+              icon: '🧹',
+              label: 'Очистить список',
+              onClick: () => {
+                closeMenu();
+                ES.clearRecentProjects?.();
+              },
+            },
+          ]
+        : [
+            {
+              type: 'command',
+              label: 'Нет недавних проектов',
+              disabled: true,
+              onClick: () => {},
+            },
+          ];
+
       return [
+        cmdItem('file.new', 'Новый проект'),
+        cmdItem('file.open', 'Открыть проект...'),
+        {
+          type: 'submenu',
+          icon: '🕘',
+          label: 'Недавние проекты',
+          children: recentSubmenu,
+        },
+        cmdItem('file.save', 'Сохранить проект'),
+        cmdItem('file.save_as', 'Сохранить проект как...'),
+        { type: 'separator' },
+        { type: 'header', label: 'Шаблоны (без данных)' },
         cmdItem('template.save', 'Сохранить шаблон (JSON)...'),
         cmdItem('template.load', 'Загрузить шаблон (JSON)...'),
         { type: 'separator' },
+        { type: 'header', label: 'Экспорт' },
         cmdItem('export.clipboard', 'Копировать в буфер обмена'),
         cmdItem('export.png', 'Экспорт в PNG...'),
         cmdItem('export.pdf', 'Экспорт в PDF...'),

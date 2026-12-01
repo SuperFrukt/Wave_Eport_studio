@@ -8,7 +8,7 @@
 from __future__ import annotations
 import copy
 import os
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -175,17 +175,34 @@ class ExportStudioWindow:
         snapshot: Optional[ExportDataSnapshot] = None,
         template: Optional[LayoutTemplate] = None,
         parent: Optional[Any] = None,
+        project_path: Optional[str] = None,
     ):
         # Параметр parent сохранён для обратной совместимости внешних вызовов.
         self._parent = parent
-        self.snapshot = snapshot or create_demo_snapshot()
-        self.template = copy.deepcopy(template or create_standard_scope_preset())
+        loaded_editor_state: Dict[str, Any] = {}
+        loaded_bundle = None
+        if project_path and os.path.exists(project_path):
+            from export_studio.project import ProjectBundle
+            loaded_bundle = ProjectBundle.load_from_file(project_path)
+            self.snapshot = loaded_bundle.snapshot
+            self.template = loaded_bundle.template
+            loaded_editor_state = loaded_bundle.editor_state
+        else:
+            self.snapshot = snapshot or create_demo_snapshot()
+            self.template = copy.deepcopy(template or create_standard_scope_preset())
+
         self.renderer = StudioRenderer()
         self.bridge_api = StudioBridgeApi(
             snapshot=self.snapshot,
             template=self.template,
             renderer=self.renderer,
+            project_path=project_path if (project_path and os.path.exists(project_path)) else None,
         )
+        if loaded_bundle is not None:
+            self.bridge_api.snapshots = loaded_bundle.snapshots
+            self.bridge_api.snapshot_names = loaded_bundle.snapshot_names
+            self.bridge_api.active_snapshot_id = loaded_bundle.active_snapshot_id
+        self.bridge_api.current_editor_state = loaded_editor_state
         self.webview_window: Optional[Any] = None
 
     @staticmethod
@@ -278,13 +295,19 @@ def open_export_studio(
     parent: Optional[Any] = None,
     run_window: bool = True,
     debug: bool = False,
+    project_path: Optional[str] = None,
 ) -> ExportStudioWindow:
     """
     Точка входа для вызова студии из любого внешнего приложения или CLI.
     Запускает нативное окно через pywebview + Fabric.js.
     Параметр parent сохранён для обратной совместимости.
     """
-    win = ExportStudioWindow(snapshot=snapshot, template=template, parent=parent)
+    win = ExportStudioWindow(
+        snapshot=snapshot,
+        template=template,
+        parent=parent,
+        project_path=project_path,
+    )
     if run_window:
         win.run(debug=debug)
     return win

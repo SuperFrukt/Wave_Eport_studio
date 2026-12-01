@@ -16,7 +16,11 @@ from export_studio.gui.editor_window import open_export_studio
 
 def main():
     debug = "--debug" in sys.argv or "-d" in sys.argv
-    open_export_studio(debug=debug)
+    project_path = next(
+        (arg for arg in sys.argv[1:] if not arg.startswith("-") and arg.lower().endswith(".esproj")),
+        None,
+    )
+    open_export_studio(debug=debug, project_path=project_path)
 
 if __name__ == "__main__":
     main()

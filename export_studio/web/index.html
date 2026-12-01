@@ -176,6 +176,10 @@
                 <label>Заголовок:</label>
                 <input type="text" id="propWidgetTitle">
               </div>
+              <div class="form-row" id="widgetSnapshotRow" style="display:none;">
+                <label>Источник (Снимок):</label>
+                <select id="propWidgetSnapshot" class="app-select"></select>
+              </div>
 
               <!-- Геометрия -->
               <div class="form-grid-2">
@@ -338,7 +342,10 @@
             <div id="plotSpecificProps" class="panel-section widget-subprops">
               <h4>Настройки графика</h4>
               <div class="form-row">
-                <label>Кривые на графике:</label>
+                <div class="traces-header-row">
+                  <label style="margin:0;">Кривые на графике:</label>
+                  <button type="button" id="btnAddPlotTrace" class="btn btn-xs btn-primary">+ Добавить</button>
+                </div>
                 <div id="plotTracesCheckboxes" class="checkbox-list"></div>
               </div>
 
@@ -381,37 +388,19 @@
 
               <h4>Интерактивные курсоры</h4>
               <div class="form-row">
-                <label>Режим курсоров:</label>
-                <div class="btn-group-segmented" id="cursorModeGroup">
-                  <button data-mode="OFF" class="btn-seg active">Выкл</button>
-                  <button data-mode="X" class="btn-seg">X</button>
-                  <button data-mode="Y" class="btn-seg">Y</button>
-                  <button data-mode="XY" class="btn-seg">XY</button>
-                </div>
-              </div>
-              <div class="form-row">
                 <label>Канал привязки:</label>
                 <select id="selectCursorSource" class="app-select"></select>
               </div>
               <div class="form-row">
-                <button id="btnCenterCursors" class="btn btn-secondary btn-full">⌖ Центрировать курсоры</button>
-              </div>
-
-              <!-- Точные координаты курсоров -->
-              <div class="form-grid-2" id="cursorInputsGrid">
-                <div class="form-row"><label>X1 (время/част):</label><input type="text" id="cursorX1Input" placeholder="например, 500мкс"></div>
-                <div class="form-row"><label>X2 (время/част):</label><input type="text" id="cursorX2Input" placeholder="например, 1.5мс"></div>
-                <div class="form-row"><label>Y1 (напряж):</label><input type="text" id="cursorY1Input" placeholder="например, -1В"></div>
-                <div class="form-row"><label>Y2 (напряж):</label><input type="text" id="cursorY2Input" placeholder="например, 2.2В"></div>
-              </div>
-
-              <!-- Измеренные дельты курсоров в реальном времени -->
-              <div id="cursorReadoutsBox" class="cursor-readouts-box">
-                <div class="readout-row"><span class="readout-label">X1 / Y(X1):</span> <span id="readoutX1Y" class="readout-val">-</span></div>
-                <div class="readout-row"><span class="readout-label">X2 / Y(X2):</span> <span id="readoutX2Y" class="readout-val">-</span></div>
-                <div class="readout-row"><span class="readout-label">ΔX:</span> <span id="readoutDx" class="readout-val">-</span></div>
-                <div class="readout-row"><span class="readout-label">1/ΔX:</span> <span id="readoutInvDx" class="readout-val">-</span></div>
-                <div class="readout-row"><span class="readout-label">ΔY:</span> <span id="readoutDy" class="readout-val">-</span></div>
+                <div class="traces-header-row">
+                  <label style="margin:0;">Курсоры (X / Y):</label>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" id="btnAddCursorX" class="btn btn-xs btn-primary" title="Добавить вертикальный курсор X">+ X</button>
+                    <button type="button" id="btnAddCursorY" class="btn btn-xs btn-primary" title="Добавить горизонтальный курсор Y">+ Y</button>
+                    <button type="button" id="btnCenterCursors" class="btn btn-xs" title="Равномерно распределить курсоры">⌖</button>
+                  </div>
+                </div>
+                <div id="plotCursorsList" class="checkbox-list"></div>
               </div>
 
               <h4>Тип шкалы осей</h4>
@@ -468,6 +457,20 @@
               <div class="form-row">
                 <label>Целевой график:</label>
                 <select id="selectCursorTargetPlot" class="app-select"></select>
+              </div>
+              <div class="form-row">
+                <label>Отображаемые курсоры:</label>
+                <div id="cursorInfoCursorsList" class="checkbox-list"></div>
+              </div>
+              <div class="form-row">
+                <label>Дельты между курсорами:</label>
+                <div id="cursorInfoDeltasList" class="checkbox-list" style="margin-bottom:6px;"></div>
+                <div class="delta-add-row">
+                  <select id="selectDeltaCursorA" class="app-select"></select>
+                  <span style="color:#94A3B8;font-size:12px;">↔</span>
+                  <select id="selectDeltaCursorB" class="app-select"></select>
+                  <button type="button" id="btnAddCursorDelta" class="btn btn-xs btn-primary">+ Δ</button>
+                </div>
               </div>
               <h4>Шрифт измерений</h4>
               <div class="form-grid-2">
@@ -544,6 +547,23 @@
     <div class="context-menu-item" id="ctxAlignBottom"><span>⤓ Выровнять вниз</span><span class="context-menu-shortcut">Bottom</span></div>
     <div class="context-menu-divider"></div>
     <div class="context-menu-item danger" id="ctxDelete"><span>🗑 Удалить</span><span class="context-menu-shortcut">Del</span></div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО ВЫБОРА КРИВОЙ ИЗ ИЕРАРХИИ СНИМКОВ -->
+  <div id="tracePickerModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-dialog trace-picker-dialog">
+      <div class="modal-header">
+        <span>Добавить кривую на график</span>
+        <button type="button" id="btnTracePickerX" class="modal-close-btn" title="Закрыть">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="tracePickerTree" class="trace-picker-tree"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btnTracePickerClose" class="btn btn-secondary">Закрыть</button>
+        <button type="button" id="btnTracePickerAdd" class="btn btn-primary" disabled>Добавить</button>
+      </div>
+    </div>
   </div>
 
   <!-- Модули логики редактора -->

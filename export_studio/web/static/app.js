@@ -129,13 +129,28 @@
       showStatus('Синхронизация с Python...');
       const bridge = window.pywebview.api;
       
-      const [snap, tmpl, pals] = await Promise.all([
+      const [snap, tmpl, pals, projInfo, recentRes, snapsState] = await Promise.all([
         bridge.get_snapshot_data(),
         bridge.get_template(),
         bridge.get_theme_palettes().catch(() => null),
+        bridge.get_project_info?.().catch(() => null),
+        bridge.get_recent_projects?.().catch(() => null),
+        bridge.get_snapshots_state?.().catch(() => null),
       ]);
 
       state.snapshot = snap;
+      if (snapsState?.snapshots) {
+        applySnapshotsState(snapsState);
+      } else if (snap) {
+        state.activeSnapshotId = 'snap_1';
+        state.snapshots = {
+          snap_1: {
+            snapshot_id: 'snap_1',
+            name: snap.session?.title || 'Основной снимок',
+            data: snap,
+          },
+        };
+      }
       state.template = tmpl;
       if (pals && Object.keys(pals).length > 0) {
         state.palettes = pals;
@@ -143,15 +158,29 @@
       if (tmpl?.canvas?.theme) {
         state.currentTheme = tmpl.canvas.theme;
       }
+      if (projInfo) {
+        state.currentProjectPath = projInfo.path || null;
+        state.currentProjectName = projInfo.name || 'Без имени';
+      }
+      if (recentRes?.recent) {
+        state.recentProjects = recentRes.recent;
+      }
 
       await ES.workbench?.loadFromBridge?.();
       applyTemplateToCanvas(state.template);
+      state.undoStack = [];
+      state.redoStack = [];
       saveUndoState();
+      setProjectDirty(false);
       updateSnapshotInfoUI();
       ES.snapshotPanel?.refresh?.();
       ES.layersPanel?.refresh?.();
       ES.commands?.refreshStates?.();
-      fitCanvasToViewport();
+      if (projInfo?.editor_state && Object.keys(projInfo.editor_state).length > 0) {
+        applyProjectEditorState(projInfo.editor_state);
+      } else {
+        fitCanvasToViewport();
+      }
       showStatus('Готов к работе');
     } catch (e) {
       console.error('Ошибка загрузки данных через мост:', e);
@@ -161,6 +190,14 @@
 
   function loadFallbackData() {
     state.snapshot = createDemoSnapshot();
+    state.activeSnapshotId = 'snap_1';
+    state.snapshots = {
+      snap_1: {
+        snapshot_id: 'snap_1',
+        name: state.snapshot.session?.title || 'Демо-снимок',
+        data: state.snapshot,
+      },
+    };
     state.template = {
       template_id: 'preset_standard_scope',
       name: 'Стандартный шаблон',
@@ -216,15 +253,26 @@
 
 
   // ── ИСТОРИЯ ДЕЙСТВИЙ (UNDO / REDO) ────────────────────────────────────────
+  function setProjectDirty(dirty) {
+    state.isDirty = Boolean(dirty);
+    if (window.pywebview?.api?.set_project_dirty) {
+      window.pywebview.api.set_project_dirty(state.isDirty, state.currentProjectName).catch(() => {});
+    }
+  }
+
   function saveUndoState() {
     if (!state.template) return;
     const jsonStr = JSON.stringify(state.template);
     if (state.undoStack.length > 0 && state.undoStack[state.undoStack.length - 1] === jsonStr) {
       return;
     }
+    const hadHistory = state.undoStack.length > 0;
     state.undoStack.push(jsonStr);
     if (state.undoStack.length > state.maxHistory) state.undoStack.shift();
     state.redoStack = [];
+    if (hadHistory) {
+      setProjectDirty(true);
+    }
     ES.commands?.refreshStates?.();
   }
 
@@ -473,6 +521,268 @@
     }
   }
 
+  // ── ПРОЕКТЫ (.esproj) ─────────────────────────────────────────────────────
+  function collectProjectEditorState() {
+    return {
+      showGrid: Boolean(state.showGrid),
+      gridSnap: Boolean(state.gridSnap),
+      gridSize: Number(state.gridSize) || 20,
+      zoomLevel: Number(state.zoomLevel) || 1.0,
+    };
+  }
+
+  function applyProjectEditorState(edState) {
+    if (!edState || typeof edState !== 'object') {
+      fitCanvasToViewport();
+      return;
+    }
+    if (typeof edState.showGrid === 'boolean') state.showGrid = edState.showGrid;
+    if (typeof edState.gridSnap === 'boolean') state.gridSnap = edState.gridSnap;
+    if (typeof edState.gridSize === 'number') state.gridSize = edState.gridSize;
+    ES.viewport?.updateGridDisplay?.();
+    if (typeof edState.zoomLevel === 'number' && edState.zoomLevel > 0.1) {
+      ES.viewport?.setZoomLevel?.(edState.zoomLevel);
+    } else {
+      fitCanvasToViewport();
+    }
+  }
+
+  async function newProject() {
+    if (state.isDirty) {
+      const proceed = window.confirm('Есть несохранённые изменения. Создать новый проект без сохранения?');
+      if (!proceed) return;
+    }
+    if (window.pywebview?.api?.new_project) {
+      const res = await window.pywebview.api.new_project();
+      if (res.success && res.template) {
+        state.currentProjectPath = null;
+        state.currentProjectName = res.name || 'Без имени';
+        if (res.snapshots_state) applySnapshotsState(res.snapshots_state);
+        else if (res.snapshot) state.snapshot = res.snapshot;
+        state.template = res.template;
+        applyTemplateToCanvas(state.template);
+        state.undoStack = [];
+        state.redoStack = [];
+        saveUndoState();
+        setProjectDirty(false);
+        updateSnapshotInfoUI();
+        ES.snapshotPanel?.refresh?.();
+        ES.layersPanel?.refresh?.();
+        ES.commands?.refreshStates?.();
+        fitCanvasToViewport();
+        showStatus('Создан новый проект');
+      }
+    }
+  }
+
+  async function saveProject() {
+    if (!window.pywebview?.api?.save_project) {
+      showStatus('Сохранение проектов доступно в приложении Export Studio');
+      return;
+    }
+    showStatus('Сохранение проекта...');
+    const edState = collectProjectEditorState();
+    const thumbUrl = captureCanvasDataUrl(0.35);
+    const res = await window.pywebview.api.save_project(state.template, edState, thumbUrl);
+    if (res.success) {
+      state.currentProjectPath = res.path;
+      state.currentProjectName = res.name || state.currentProjectName;
+      if (res.recent) state.recentProjects = res.recent;
+      setProjectDirty(false);
+      showStatus(`Проект сохранён: ${res.path}`);
+    } else if (res.canceled) {
+      showStatus('Сохранение проекта отменено');
+    } else {
+      showStatus(`Ошибка сохранения проекта: ${res.error}`);
+    }
+  }
+
+  async function saveProjectAs() {
+    if (!window.pywebview?.api?.save_project_as) {
+      showStatus('Сохранение проектов доступно в приложении Export Studio');
+      return;
+    }
+    showStatus('Сохранение проекта как...');
+    const edState = collectProjectEditorState();
+    const thumbUrl = captureCanvasDataUrl(0.35);
+    const res = await window.pywebview.api.save_project_as(state.template, edState, thumbUrl);
+    if (res.success) {
+      state.currentProjectPath = res.path;
+      state.currentProjectName = res.name || state.currentProjectName;
+      if (res.recent) state.recentProjects = res.recent;
+      setProjectDirty(false);
+      showStatus(`Проект сохранён: ${res.path}`);
+    } else if (res.canceled) {
+      showStatus('Сохранение проекта отменено');
+    } else {
+      showStatus(`Ошибка сохранения проекта: ${res.error}`);
+    }
+  }
+
+  async function openProject(filePath = null) {
+    if (!window.pywebview?.api?.open_project) {
+      showStatus('Открытие проектов доступно в приложении Export Studio');
+      return;
+    }
+    if (state.isDirty) {
+      const proceed = window.confirm('Есть несохранённые изменения. Открыть другой проект без сохранения?');
+      if (!proceed) return;
+    }
+    showStatus('Открытие проекта...');
+    const res = await window.pywebview.api.open_project(filePath);
+    if (res.success) {
+      state.currentProjectPath = res.path || null;
+      state.currentProjectName = res.name || 'Без имени';
+      if (res.recent) state.recentProjects = res.recent;
+      if (res.snapshots_state) applySnapshotsState(res.snapshots_state);
+      else if (res.snapshot) state.snapshot = res.snapshot;
+      if (res.template) state.template = res.template;
+      if (res.template?.canvas?.theme) state.currentTheme = res.template.canvas.theme;
+
+      applyTemplateToCanvas(state.template);
+      state.undoStack = [];
+      state.redoStack = [];
+      saveUndoState();
+      setProjectDirty(false);
+      updateSnapshotInfoUI();
+      ES.snapshotPanel?.refresh?.();
+      ES.layersPanel?.refresh?.();
+      ES.commands?.refreshStates?.();
+      applyProjectEditorState(res.editor_state);
+      showStatus(`Открыт проект: ${state.currentProjectName}`);
+    } else if (res.canceled) {
+      showStatus('Открытие проекта отменено');
+    } else {
+      showStatus(`Ошибка открытия проекта: ${res.error}`);
+    }
+  }
+
+  async function clearRecentProjects() {
+    if (window.pywebview?.api?.clear_recent_projects) {
+      await window.pywebview.api.clear_recent_projects();
+    }
+    state.recentProjects = [];
+    showStatus('Список недавних проектов очищен');
+  }
+
+  // ── МЕНЕДЖЕР СНИМКОВ ПРОЕКТА ──────────────────────────────────────────────
+  function applySnapshotsState(snapshotsState) {
+    if (!snapshotsState || !snapshotsState.snapshots) return;
+    state.snapshots = snapshotsState.snapshots;
+    state.activeSnapshotId = snapshotsState.active_snapshot_id || Object.keys(state.snapshots)[0] || 'snap_1';
+    state.snapshot = state.snapshots[state.activeSnapshotId]?.data || state.snapshot;
+  }
+
+  function getWidgetSnapshot(cfg) {
+    const sid = cfg?.binding?.snapshot_id;
+    if (sid && state.snapshots?.[sid]?.data) {
+      return state.snapshots[sid].data;
+    }
+    return state.snapshot;
+  }
+
+  function resolveTraceRef(traceRef, defaultSnapshotId) {
+    const refStr = String(traceRef || '');
+    if (refStr.includes(':')) {
+      const idx = refStr.indexOf(':');
+      const sid = refStr.slice(0, idx);
+      const tid = refStr.slice(idx + 1);
+      const snapEntry = state.snapshots?.[sid];
+      return {
+        snapshotId: sid,
+        traceId: tid,
+        trace: snapEntry?.data?.traces?.[tid] || null,
+        snapshotName: snapEntry?.name || sid,
+        isExternal: true,
+      };
+    }
+    const sid = defaultSnapshotId || state.activeSnapshotId;
+    const snap = (sid && state.snapshots?.[sid]?.data) ? state.snapshots[sid].data : state.snapshot;
+    return {
+      snapshotId: sid,
+      traceId: refStr,
+      trace: snap?.traces?.[refStr] || null,
+      snapshotName: state.snapshots?.[sid]?.name || '',
+      isExternal: false,
+    };
+  }
+
+  async function addSnapshotFromFile(filePath = null) {
+    if (!window.pywebview?.api?.add_snapshot_from_file) {
+      showStatus('Импорт снимков доступен в приложении Export Studio');
+      return;
+    }
+    showStatus('Импорт снимка...');
+    const res = await window.pywebview.api.add_snapshot_from_file(filePath);
+    if (res.success && res.snapshots_state) {
+      applySnapshotsState(res.snapshots_state);
+      setProjectDirty(true);
+      ES.snapshotPanel?.refresh?.();
+      const active = state.canvas?.getActiveObject?.();
+      if (active) ES.inspector?.updateInspectorFromSelectedObject?.(active);
+      showStatus(`Добавлено снимков: ${(res.added_ids || []).length}`);
+    } else if (res.canceled) {
+      showStatus('Импорт снимка отменён');
+    } else {
+      showStatus(`Ошибка импорта снимка: ${res.error}`);
+    }
+  }
+
+  async function setActiveSnapshot(snapshotId) {
+    if (!window.pywebview?.api?.set_active_snapshot) return;
+    const res = await window.pywebview.api.set_active_snapshot(snapshotId);
+    if (res.success && res.snapshots_state) {
+      applySnapshotsState(res.snapshots_state);
+      setProjectDirty(true);
+      applyTemplateToCanvas(state.template);
+      updateSnapshotInfoUI();
+      ES.snapshotPanel?.refresh?.();
+      ES.layersPanel?.refresh?.();
+      showStatus(`Основной снимок: ${state.snapshots[snapshotId]?.name || snapshotId}`);
+    }
+  }
+
+  async function renameSnapshot(snapshotId, newName) {
+    if (!window.pywebview?.api?.rename_snapshot) return;
+    const res = await window.pywebview.api.rename_snapshot(snapshotId, newName);
+    if (res.success && res.snapshots_state) {
+      applySnapshotsState(res.snapshots_state);
+      setProjectDirty(true);
+      ES.snapshotPanel?.refresh?.();
+      const active = state.canvas?.getActiveObject?.();
+      if (active) ES.inspector?.updateInspectorFromSelectedObject?.(active);
+      showStatus(`Снимок переименован: ${newName}`);
+    }
+  }
+
+  async function deleteSnapshot(snapshotId) {
+    if (!window.pywebview?.api?.delete_snapshot) return;
+    const res = await window.pywebview.api.delete_snapshot(snapshotId);
+    if (res.success && res.snapshots_state) {
+      applySnapshotsState(res.snapshots_state);
+      // Очищаем ссылки на удалённый снимок в виджетах
+      if (state.template?.widgets) {
+        state.template.widgets.forEach((w) => {
+          if (w.binding?.snapshot_id === snapshotId) {
+            delete w.binding.snapshot_id;
+          }
+          if (Array.isArray(w.binding?.trace_ids)) {
+            w.binding.trace_ids = w.binding.trace_ids.filter((tid) => !String(tid).startsWith(`${snapshotId}:`));
+          }
+        });
+      }
+      setProjectDirty(true);
+      applyTemplateToCanvas(state.template);
+      saveUndoState();
+      updateSnapshotInfoUI();
+      ES.snapshotPanel?.refresh?.();
+      ES.layersPanel?.refresh?.();
+      showStatus('Снимок удалён из проекта');
+    } else if (res.error) {
+      showStatus(res.error);
+    }
+  }
+
   function updateCanvasDimensions(w, h) {
     const origLbl = document.getElementById('canvasSizeLabel');
     if (origLbl) origLbl.textContent = `${w} × ${h} px`;
@@ -517,6 +827,19 @@
     copyClipboard,
     saveTemplateFile,
     loadTemplateFile,
+    newProject,
+    saveProject,
+    saveProjectAs,
+    openProject,
+    clearRecentProjects,
+    setProjectDirty,
+    applySnapshotsState,
+    getWidgetSnapshot,
+    resolveTraceRef,
+    addSnapshotFromFile,
+    setActiveSnapshot,
+    renameSnapshot,
+    deleteSnapshot,
   });
 
   if (document.readyState === 'loading') {

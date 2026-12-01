@@ -383,28 +383,26 @@
     const plotAbsLeft = plotObj.left + lim.padLeft;
     const plotAbsTop = plotObj.top + lim.padTop;
 
-    const cCfg = plotObj.widgetConfig?.binding?.cursors || {};
-
-    if (curs.x1 && cCfg.x1 !== undefined) {
-      curs.x1.left = plotAbsLeft + ((cCfg.x1 - lim.xmin) / lim.xSpan) * plotW;
-      curs.x1.top = plotAbsTop - 18;
-      curs.x1.setCoords();
-    }
-    if (curs.x2 && cCfg.x2 !== undefined) {
-      curs.x2.left = plotAbsLeft + ((cCfg.x2 - lim.xmin) / lim.xSpan) * plotW;
-      curs.x2.top = plotAbsTop - 18;
-      curs.x2.setCoords();
-    }
-    if (curs.y1 && cCfg.y1 !== undefined) {
-      curs.y1.left = plotAbsLeft - 28;
-      curs.y1.top = plotAbsTop + plotH - ((cCfg.y1 - lim.ymin) / lim.ySpan) * plotH;
-      curs.y1.setCoords();
-    }
-    if (curs.y2 && cCfg.y2 !== undefined) {
-      curs.y2.left = plotAbsLeft - 28;
-      curs.y2.top = plotAbsTop + plotH - ((cCfg.y2 - lim.ymin) / lim.ySpan) * plotH;
-      curs.y2.setCoords();
-    }
+    const items = ES.cursors?.ensureCursorItems?.(plotObj.widgetConfig, lim) || [];
+    items.forEach((item) => {
+      const cObj = curs[item.id];
+      if (!cObj) return;
+      if ((item.axis || 'X').toUpperCase() === 'X') {
+        const frac = lim.isLogX
+          ? ((Math.log10(Math.max(1e-12, item.value)) - lim.logXmin) / lim.logXSpan)
+          : ((item.value - lim.xmin) / lim.xSpan);
+        cObj.left = plotAbsLeft + Math.max(0, Math.min(1, frac)) * plotW;
+        cObj.top = plotAbsTop - 18;
+      } else {
+        const frac = lim.isLogY
+          ? ((Math.log10(Math.max(1e-12, item.value)) - lim.logYmin) / lim.logYSpan)
+          : ((item.value - lim.ymin) / lim.ySpan);
+        const boxW = Math.max(28, String(item.label || item.id).length * 8 + 12);
+        cObj.left = plotAbsLeft - boxW;
+        cObj.top = plotAbsTop + plotH - Math.max(0, Math.min(1, frac)) * plotH;
+      }
+      cObj.setCoords();
+    });
   }
 
   function onObjectMovingHandler(e) {

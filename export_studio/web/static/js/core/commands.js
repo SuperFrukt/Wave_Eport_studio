@@ -378,7 +378,47 @@
         run: () => ES.interactions?.alignSelectedWidget?.('bottom'),
       },
 
-      // ── Шаблоны и экспорт ──
+      // ── Проекты (.esproj), шаблоны и экспорт ──
+      {
+        id: 'file.new',
+        icon: '🆕',
+        label: 'Новый проект',
+        title: 'Создать новый проект',
+        shortcut: 'Ctrl+N',
+        group: 'file',
+        variant: 'outline',
+        run: () => ES.newProject?.(),
+      },
+      {
+        id: 'file.open',
+        icon: '📁',
+        label: 'Открыть проект...',
+        title: 'Открыть проект (.esproj)',
+        shortcut: 'Ctrl+O',
+        group: 'file',
+        variant: 'outline',
+        run: () => ES.openProject?.(),
+      },
+      {
+        id: 'file.save',
+        icon: '💾',
+        label: 'Сохранить проект',
+        title: 'Сохранить проект (.esproj)',
+        shortcut: 'Ctrl+S',
+        group: 'file',
+        variant: 'outline',
+        run: () => ES.saveProject?.(),
+      },
+      {
+        id: 'file.save_as',
+        icon: '📝',
+        label: 'Сохранить проект как...',
+        title: 'Сохранить проект в новый файл (.esproj)',
+        shortcut: 'Ctrl+Shift+S',
+        group: 'file',
+        variant: 'outline',
+        run: () => ES.saveProjectAs?.(),
+      },
       {
         id: 'template.save',
         icon: '💾',

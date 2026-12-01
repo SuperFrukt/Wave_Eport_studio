@@ -10,7 +10,7 @@ import base64
 import io
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
 
 import numpy as np
@@ -44,6 +44,26 @@ from export_studio.template_schema import (
 )
 
 
+def _resolve_plot_cursor_items(cursors_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Возвращает список курсоров графика с авто-миграцией устаревшего mode/x1/x2/y1/y2."""
+    if not isinstance(cursors_dict, dict):
+        return []
+    raw_items = cursors_dict.get("items")
+    if isinstance(raw_items, list):
+        return [it for it in raw_items if isinstance(it, dict)]
+
+    mode = str(cursors_dict.get("mode", "OFF")).upper()
+    color = cursors_dict.get("color", "#00FFFF")
+    items: List[Dict[str, Any]] = []
+    if mode in ("X", "XY"):
+        items.append({"id": "x1", "axis": "X", "label": "X1", "value": float(cursors_dict.get("x1", 0.0)), "color": color, "line_style": "dashed", "visible": True})
+        items.append({"id": "x2", "axis": "X", "label": "X2", "value": float(cursors_dict.get("x2", 0.0)), "color": color, "line_style": "dashed", "visible": True})
+    if mode in ("Y", "XY"):
+        items.append({"id": "y1", "axis": "Y", "label": "Y1", "value": float(cursors_dict.get("y1", 0.0)), "color": "#FF00FF", "line_style": "dashed", "visible": True})
+        items.append({"id": "y2", "axis": "Y", "label": "Y2", "value": float(cursors_dict.get("y2", 0.0)), "color": "#FF00FF", "line_style": "dashed", "visible": True})
+    return items
+
+
 @dataclass
 class RenderContext:
     """Общий контекст кадра, передаваемый рендереру виджета."""
@@ -57,6 +77,21 @@ class RenderContext:
     dpi: int
     get_font: Callable[[int, bool], ImageFont.ImageFont]
     auto_y_limits_fn: Callable[[float, float], Tuple[float, float, float]]
+    snapshots: Dict[str, ExportDataSnapshot] = field(default_factory=dict)
+
+    def resolve_snapshot(self, snapshot_id: Optional[str] = None) -> ExportDataSnapshot:
+        if snapshot_id and snapshot_id in self.snapshots:
+            return self.snapshots[snapshot_id]
+        return self.snapshot
+
+    def resolve_trace(self, trace_ref: str, default_snapshot_id: Optional[str] = None) -> Optional[TraceData]:
+        if ":" in trace_ref:
+            sid, tid = trace_ref.split(":", 1)
+            snap = self.snapshots.get(sid)
+            if snap and tid in snap.traces:
+                return snap.traces[tid]
+        snap = self.resolve_snapshot(default_snapshot_id)
+        return snap.traces.get(trace_ref)
 
 
 @runtime_checkable
@@ -81,9 +116,18 @@ class PlotWidgetRenderer:
         plot_h = max(10, h - inner_pad - top_offset)
 
         spec = PlotSpec.from_binding(widget.binding)
-        traces: List[TraceData] = [
-            ctx.snapshot.traces[tid] for tid in spec.trace_ids if tid in ctx.snapshot.traces
-        ]
+        widget_snap_id = widget.binding.get("snapshot_id")
+        hidden_set = set(widget.binding.get("hidden_trace_ids") or [])
+        trace_styles = widget.binding.get("trace_styles") or {}
+        traces: List[TraceData] = []
+        trace_keys: List[str] = []
+        for tid in spec.trace_ids:
+            if tid in hidden_set:
+                continue
+            tr = ctx.resolve_trace(tid, widget_snap_id)
+            if tr is not None:
+                traces.append(tr)
+                trace_keys.append(tid)
 
         fig = Figure(figsize=(plot_w / ctx.dpi, plot_h / ctx.dpi), dpi=ctx.dpi)
         try:
@@ -116,8 +160,12 @@ class PlotWidgetRenderer:
 
             is_log_x = spec.log_x
             is_log_y = spec.log_y
-            for trace in traces:
-                t_color = trace.color or ctx.palette.trace_colors.get(trace.trace_id, "#00E5FF")
+            style_map = {"solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-."}
+            for tid_key, trace in zip(trace_keys, traces):
+                custom_st = trace_styles.get(tid_key) or {}
+                t_color = custom_st.get("color") or trace.color or ctx.palette.trace_colors.get(trace.trace_id, "#00E5FF")
+                raw_ls = custom_st.get("line_style") or trace.line_style or "-"
+                t_ls = style_map.get(raw_ls, raw_ls)
                 x_arr = np.array(trace.x_data)
                 y_arr = np.array(trace.y_data)
                 if is_log_x:
@@ -131,7 +179,7 @@ class PlotWidgetRenderer:
                     y_arr,
                     color=t_color,
                     linewidth=trace.line_width,
-                    linestyle=trace.line_style,
+                    linestyle=t_ls,
                     label=trace.name if spec.show_legend else None,
                 )
 
@@ -181,7 +229,7 @@ class PlotWidgetRenderer:
                         fontweight="bold",
                     )
 
-            self._draw_cursors(ax, spec, ctx.snapshot, px_to_pt)
+            self._draw_cursors(ax, spec, ctx.snapshot, px_to_pt, widget.binding.get("cursors"))
 
             if spec.show_legend and traces:
                 leg_pt = max(6.0, min(14.0, axis_px) * px_to_pt)
@@ -240,25 +288,36 @@ class PlotWidgetRenderer:
                     pass
 
     @staticmethod
-    def _draw_cursors(ax, spec: PlotSpec, snapshot: ExportDataSnapshot, px_to_pt: float = 0.5) -> None:
+    def _draw_cursors(
+        ax,
+        spec: PlotSpec,
+        snapshot: ExportDataSnapshot,
+        px_to_pt: float = 0.5,
+        raw_cursors: Optional[Dict] = None,
+    ) -> None:
         c_spec = spec.cursors
         badge_pt = max(6.0, 11.0 * px_to_pt)
-        if c_spec.mode != "OFF":
-            if c_spec.mode in ("X", "XY"):
-                ax.axvline(c_spec.x1, color=c_spec.color, linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
-                ax.axvline(c_spec.x2, color=c_spec.color, linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
-                y_limits = ax.get_ylim()
-                badge_style = dict(boxstyle="round,pad=0.22", facecolor=c_spec.color, edgecolor="none")
-                ax.text(c_spec.x1, y_limits[1], "X1", color="#000000", fontsize=badge_pt, fontweight="bold", va="top", ha="center", bbox=badge_style)
-                ax.text(c_spec.x2, y_limits[1], "X2", color="#000000", fontsize=badge_pt, fontweight="bold", va="top", ha="center", bbox=badge_style)
+        style_map = {"solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-."}
+        items = _resolve_plot_cursor_items(raw_cursors or {})
+        visible_items = [it for it in items if it.get("visible", True)]
 
-            if c_spec.mode in ("Y", "XY"):
-                ax.axhline(c_spec.y1, color="#FF00FF", linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
-                ax.axhline(c_spec.y2, color="#FF00FF", linestyle=c_spec.line_style, linewidth=c_spec.line_width, alpha=0.9)
-                x_limits = ax.get_xlim()
-                y_badge_style = dict(boxstyle="round,pad=0.22", facecolor="#FF00FF", edgecolor="none")
-                ax.text(x_limits[0], c_spec.y1, "Y1", color="#000000", fontsize=badge_pt, fontweight="bold", va="center", ha="left", bbox=y_badge_style)
-                ax.text(x_limits[0], c_spec.y2, "Y2", color="#000000", fontsize=badge_pt, fontweight="bold", va="center", ha="left", bbox=y_badge_style)
+        if visible_items:
+            y_limits = ax.get_ylim()
+            x_limits = ax.get_xlim()
+            for it in visible_items:
+                axis = str(it.get("axis", "X")).upper()
+                val = float(it.get("value", 0.0))
+                col = it.get("color") or ("#00FFFF" if axis == "X" else "#FF00FF")
+                ls_raw = it.get("line_style", "dashed")
+                ls = style_map.get(ls_raw, ls_raw)
+                lbl = str(it.get("label") or it.get("id") or axis)
+                badge_style = dict(boxstyle="round,pad=0.22", facecolor=col, edgecolor="none")
+                if axis == "X":
+                    ax.axvline(val, color=col, linestyle=ls, linewidth=c_spec.line_width, alpha=0.9)
+                    ax.text(val, y_limits[1], lbl, color="#000000", fontsize=badge_pt, fontweight="bold", va="top", ha="center", bbox=badge_style)
+                else:
+                    ax.axhline(val, color=col, linestyle=ls, linewidth=c_spec.line_width, alpha=0.9)
+                    ax.text(x_limits[0], val, lbl, color="#000000", fontsize=badge_pt, fontweight="bold", va="center", ha="left", bbox=badge_style)
 
         elif spec.show_cursors:
             for cursor in snapshot.cursors.values():
@@ -289,10 +348,12 @@ class TextWidgetRenderer:
         x, y, w, h = widget.rect
         spec = TextSpec.from_binding(widget.binding, fallback_title=widget.title)
         raw_text = widget.style.get("text") if widget.binding.get("template_string") is None and widget.style.get("text") is not None else spec.template_string
+        widget_snap = ctx.resolve_snapshot(widget.binding.get("snapshot_id"))
+        vars_dict = widget_snap.get_variables_dict() if widget.binding.get("snapshot_id") else ctx.variables
 
         def repl(match):
             key = match.group(1).strip()
-            return ctx.variables.get(key, f"{{{key}}}")
+            return vars_dict.get(key, f"{{{key}}}")
 
         text = re.sub(r"\{([^}]+)\}", repl, raw_text)
 
@@ -446,19 +507,21 @@ class MetricsTableWidgetRenderer:
         pad = int(widget.style.get("pad", 12))
         spec = MetricsTableSpec.from_binding(widget.binding)
         fields = spec.fields
+        widget_snap = ctx.resolve_snapshot(widget.binding.get("snapshot_id"))
+        vars_dict = widget_snap.get_variables_dict() if widget.binding.get("snapshot_id") else ctx.variables
 
         rows: List[Tuple[str, str]] = []
         if "fields" in widget.binding:
             for key in fields:
-                if key in ctx.snapshot.metrics:
-                    item = ctx.snapshot.metrics[key]
+                if key in widget_snap.metrics:
+                    item = widget_snap.metrics[key]
                     label = f"{item.title} ({item.channel_or_source})" if item.channel_or_source else item.title
                     rows.append((label, item.formatted_value))
-                elif key in ctx.variables:
+                elif key in vars_dict:
                     label = self.VARIABLE_LABELS.get(key, key)
-                    rows.append((label, str(ctx.variables[key])))
+                    rows.append((label, str(vars_dict[key])))
         else:
-            for item in ctx.snapshot.metrics.values():
+            for item in widget_snap.metrics.values():
                 label = f"{item.title} ({item.channel_or_source})" if item.channel_or_source else item.title
                 rows.append((label, item.formatted_value))
 
@@ -526,79 +589,114 @@ class CursorInfoWidgetRenderer:
 
         if target_plot:
             plot_spec = PlotSpec.from_binding(target_plot.binding)
+            plot_snap_id = target_plot.binding.get("snapshot_id") or widget.binding.get("snapshot_id")
+            plot_snap = ctx.resolve_snapshot(plot_snap_id)
             c_spec = plot_spec.cursors
             c_mode = c_spec.mode
             c_source = c_spec.source or (plot_spec.trace_ids[0] if plot_spec.trace_ids else None)
 
-            bound_trace = None
-            if c_source and ctx.snapshot.traces:
-                for tid, tr in ctx.snapshot.traces.items():
+            bound_trace = ctx.resolve_trace(c_source, plot_snap_id) if c_source else None
+            if bound_trace is None and c_source and plot_snap.traces:
+                for tid, tr in plot_snap.traces.items():
                     if tid.lower() == str(c_source).lower() or (tr.name and tr.name.lower() == str(c_source).lower()):
                         bound_trace = tr
                         break
             if bound_trace is None:
-                traces = [ctx.snapshot.traces[tid] for tid in plot_spec.trace_ids if tid in ctx.snapshot.traces]
-                if traces:
-                    bound_trace = traces[0]
+                for tid in plot_spec.trace_ids:
+                    tr = ctx.resolve_trace(tid, plot_snap_id)
+                    if tr is not None:
+                        bound_trace = tr
+                        break
 
-            if c_mode != "OFF":
+            all_items = _resolve_plot_cursor_items(target_plot.binding.get("cursors") or {})
+            has_filter = isinstance(widget.binding.get("cursor_ids"), list)
+            enabled_ids = set(widget.binding["cursor_ids"]) if has_filter else None
+            shown_items = [
+                it for it in all_items
+                if it.get("visible", True) and (enabled_ids is None or it.get("id") in enabled_ids)
+            ]
+            raw_deltas = widget.binding.get("deltas")
+            if raw_deltas is None and not has_filter:
+                raw_deltas = []
+                x_curs = [it for it in shown_items if str(it.get("axis", "X")).upper() == "X"]
+                y_curs = [it for it in shown_items if str(it.get("axis", "X")).upper() == "Y"]
+                if len(x_curs) >= 2:
+                    raw_deltas.append({"cursor_a": x_curs[0].get("id"), "cursor_b": x_curs[1].get("id"), "auto": True})
+                if len(y_curs) >= 2:
+                    raw_deltas.append({"cursor_a": y_curs[0].get("id"), "cursor_b": y_curs[1].get("id"), "auto": True})
+
+            if shown_items or (isinstance(raw_deltas, list) and len(raw_deltas) > 0):
                 source_name = bound_trace.name if bound_trace else (c_source.upper() if c_source else "CH1")
                 source_color = (bound_trace.color if bound_trace and bound_trace.color else ctx.palette.text_secondary)
                 lines_to_draw.append((f"Канал: {source_name}", source_color))
 
                 is_freq = (bound_trace.trace_type == TraceType.FREQUENCY_DOMAIN) if bound_trace else False
-                has_x = c_mode in ("X", "XY") and spec.show_x
-                has_y = c_mode in ("Y", "XY") and spec.show_y
+                y_unit = bound_trace.y_unit if bound_trace and bound_trace.y_unit else "В"
 
-                if has_x:
-                    x1, x2 = c_spec.x1, c_spec.x2
-                    dx = abs(x2 - x1)
-                    inv_dx = (1.0 / dx) if dx > 1e-12 else 0.0
+                def _resolve_item_trace(it: Dict) -> Tuple[Optional[TraceData], str]:
+                    src = it.get("source")
+                    if not src:
+                        return bound_trace, ""
+                    tr = ctx.resolve_trace(src, plot_snap_id)
+                    if tr is None and plot_snap.traces:
+                        for tid_k, tr_v in plot_snap.traces.items():
+                            if tid_k.lower() == str(src).lower() or (tr_v.name and tr_v.name.lower() == str(src).lower()):
+                                tr = tr_v
+                                break
+                    tag = f" [{tr.name if tr else str(src).upper()}]"
+                    return (tr or bound_trace), tag
 
-                    fmt_x1 = format_freq_si(x1) if is_freq else format_time_si(x1)
-                    fmt_x2 = format_freq_si(x2) if is_freq else format_time_si(x2)
-                    fmt_dx = format_freq_si(dx) if is_freq else format_time_si(dx)
-                    fmt_inv = format_time_si(inv_dx) if is_freq else format_freq_si(inv_dx)
+                for it in shown_items:
+                    axis = str(it.get("axis", "X")).upper()
+                    val = float(it.get("value", 0.0))
+                    lbl = str(it.get("label") or it.get("id") or axis)
+                    it_trace, src_tag = _resolve_item_trace(it)
+                    it_freq = (it_trace.trace_type == TraceType.FREQUENCY_DOMAIN) if it_trace else is_freq
+                    it_y_unit = it_trace.y_unit if it_trace and it_trace.y_unit else y_unit
+                    if axis == "X":
+                        fmt_x = format_freq_si(val) if it_freq else format_time_si(val)
+                        y_at = (
+                            np.interp(val, it_trace.x_data, it_trace.y_data)
+                            if it_trace and len(it_trace.x_data) > 0
+                            else None
+                        )
+                        y_str = f" (Y: {format_voltage_si(float(y_at), it_y_unit)})" if y_at is not None else ""
+                        lines_to_draw.append((f"{lbl}{src_tag}: {fmt_x}{y_str}", it.get("color") or "#00FFFF"))
+                    else:
+                        lines_to_draw.append((f"{lbl}{src_tag}: {format_voltage_si(val, it_y_unit)}", it.get("color") or "#FF00FF"))
 
-                    y1_at_x1 = (
-                        np.interp(x1, bound_trace.x_data, bound_trace.y_data)
-                        if bound_trace and len(bound_trace.x_data) > 0
-                        else None
-                    )
-                    y2_at_x2 = (
-                        np.interp(x2, bound_trace.x_data, bound_trace.y_data)
-                        if bound_trace and len(bound_trace.x_data) > 0
-                        else None
-                    )
-                    y_unit = bound_trace.y_unit if bound_trace and bound_trace.y_unit else "В"
-                    val_x1_str = (
-                        f"{fmt_x1} (Y: {format_voltage_si(float(y1_at_x1), y_unit)})"
-                        if y1_at_x1 is not None
-                        else fmt_x1
-                    )
-                    val_x2_str = (
-                        f"{fmt_x2} (Y: {format_voltage_si(float(y2_at_x2), y_unit)})"
-                        if y2_at_x2 is not None
-                        else fmt_x2
-                    )
-
-                    lines_to_draw.append((f"X1: {val_x1_str}", "#00FFFF"))
-                    lines_to_draw.append((f"X2: {val_x2_str}", "#00FFFF"))
-                    lines_to_draw.append((f"ΔX: {fmt_dx}", "#38BDF8"))
-                    if not is_freq:
-                        lines_to_draw.append((f"1/ΔX: {fmt_inv}", "#38BDF8"))
-
-                    if c_mode == "X" and y1_at_x1 is not None and y2_at_x2 is not None:
-                        dy_at_x = abs(float(y2_at_x2) - float(y1_at_x1))
-                        lines_to_draw.append((f"ΔY: {format_voltage_si(dy_at_x, y_unit)}", "#F43F5E"))
-
-                if has_y:
-                    y1, y2 = c_spec.y1, c_spec.y2
-                    dy = abs(y2 - y1)
-                    unit = bound_trace.y_unit if bound_trace and bound_trace.y_unit else "В"
-                    lines_to_draw.append((f"Y1: {format_voltage_si(y1, unit)}", "#FF00FF"))
-                    lines_to_draw.append((f"Y2: {format_voltage_si(y2, unit)}", "#FF00FF"))
-                    lines_to_draw.append((f"ΔY: {format_voltage_si(dy, unit)}", "#F43F5E"))
+                for d in (raw_deltas or []):
+                    ca = next((c for c in all_items if c.get("id") == d.get("cursor_a")), None)
+                    cb = next((c for c in all_items if c.get("id") == d.get("cursor_b")), None)
+                    if not ca or not cb:
+                        continue
+                    ax_a = str(ca.get("axis", "X")).upper()
+                    ax_b = str(cb.get("axis", "X")).upper()
+                    tr_a, _ = _resolve_item_trace(ca)
+                    tr_b, _ = _resolve_item_trace(cb)
+                    pair_tag = "" if d.get("auto") else f"({cb.get('label') or cb.get('id')}-{ca.get('label') or ca.get('id')})"
+                    va = float(ca.get("value", 0.0))
+                    vb = float(cb.get("value", 0.0))
+                    if ax_a == "X" and ax_b == "X":
+                        dx = abs(vb - va)
+                        fmt_dx = format_freq_si(dx) if is_freq else format_time_si(dx)
+                        inv_dx = (1.0 / dx) if dx > 1e-12 else 0.0
+                        fmt_inv = format_time_si(inv_dx) if is_freq else format_freq_si(inv_dx)
+                        lines_to_draw.append((f"ΔX{pair_tag}: {fmt_dx}", "#38BDF8"))
+                        if not is_freq:
+                            lines_to_draw.append((f"1/ΔX{pair_tag}: {fmt_inv}", "#38BDF8"))
+                        if tr_a and tr_b and len(tr_a.x_data) > 0 and len(tr_b.x_data) > 0:
+                            ya = float(np.interp(va, tr_a.x_data, tr_a.y_data))
+                            yb = float(np.interp(vb, tr_b.x_data, tr_b.y_data))
+                            lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(abs(yb - ya), y_unit)}", "#F43F5E"))
+                    elif ax_a == "Y" and ax_b == "Y":
+                        dy = abs(vb - va)
+                        lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(dy, y_unit)}", "#F43F5E"))
+                    else:
+                        ya = va if ax_a == "Y" else (float(np.interp(va, tr_a.x_data, tr_a.y_data)) if tr_a and len(tr_a.x_data) > 0 else None)
+                        yb = vb if ax_b == "Y" else (float(np.interp(vb, tr_b.x_data, tr_b.y_data)) if tr_b and len(tr_b.x_data) > 0 else None)
+                        if ya is not None and yb is not None:
+                            lines_to_draw.append((f"ΔY{pair_tag}: {format_voltage_si(abs(yb - ya), y_unit)}", "#F43F5E"))
             elif ctx.snapshot.cursors:
                 for cursor in ctx.snapshot.cursors.values():
                     label = cursor.label or f"{cursor.cursor_id}:"

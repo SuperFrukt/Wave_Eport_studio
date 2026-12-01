@@ -8,13 +8,33 @@
   const { state } = ES;
   const { formatSi, calculateAutoYLimits } = ES.utils;
 
+  function lineStyleToDashArray(lineStyle) {
+    switch (lineStyle) {
+      case 'dashed':
+      case '--':
+        return [8, 5];
+      case 'dotted':
+      case ':':
+        return [2, 4];
+      case 'dashdot':
+      case '-.':
+        return [10, 4, 2, 4];
+      default:
+        return null;
+    }
+  }
+
   function computePlotLimits(binding, traceIds) {
     const allX = [];
     const allY = [];
     let firstTrace = null;
+    const snapId = binding?.snapshot_id;
+    const hiddenSet = new Set(binding?.hidden_trace_ids || []);
 
     for (const tid of traceIds) {
-      const tr = state.snapshot?.traces?.[tid];
+      if (hiddenSet.has(tid)) continue;
+      const resolved = ES.resolveTraceRef ? ES.resolveTraceRef(tid, snapId) : { trace: state.snapshot?.traces?.[tid] };
+      const tr = resolved?.trace;
       if (tr && tr.x_data && tr.x_data.length > 0) {
         if (!firstTrace) firstTrace = tr;
         allX.push(...tr.x_data);
@@ -225,20 +245,33 @@
     }
   }
 
-  function drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg) {
+  function drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg, binding) {
     const { padLeft, padTop, plotW, plotH } = geom;
     const { axisFontSize, fontFamily } = fontCfg;
+    const snapId = binding?.snapshot_id;
+    const hiddenSet = new Set(binding?.hidden_trace_ids || []);
+    const traceStyles = binding?.trace_styles || {};
 
     let colorIdx = 0;
     const legendItems = [];
 
     for (const tid of traceIds) {
-      const trace = state.snapshot?.traces?.[tid];
+      if (hiddenSet.has(tid)) continue;
+      const resolved = ES.resolveTraceRef
+        ? ES.resolveTraceRef(tid, snapId)
+        : { trace: state.snapshot?.traces?.[tid], isExternal: false, snapshotName: '' };
+      const trace = resolved?.trace;
       if (!trace || !trace.x_data || trace.x_data.length === 0) continue;
 
-      const tColor = trace.color || pal.trace_colors[colorIdx % pal.trace_colors.length];
+      const customStyle = traceStyles[tid] || {};
+      const tColor = customStyle.color || trace.color || pal.trace_colors[colorIdx % pal.trace_colors.length];
+      const tDash = lineStyleToDashArray(customStyle.line_style || trace.line_style);
       colorIdx++;
-      legendItems.push({ name: trace.name || tid, color: tColor });
+      const baseName = trace.name || resolved.traceId || tid;
+      const legendName = resolved.isExternal && resolved.snapshotName
+        ? `${baseName} [${resolved.snapshotName}]`
+        : baseName;
+      legendItems.push({ name: legendName, color: tColor, dash: tDash });
 
       const pts = [];
       const xArr = trace.x_data;
@@ -268,6 +301,7 @@
           fill: 'transparent',
           stroke: tColor,
           strokeWidth: 2,
+          strokeDashArray: tDash,
           strokeLineJoin: 'round',
           selectable: false,
         }));
@@ -306,6 +340,7 @@
         elements.push(new fabric.Line([boxX + padX, cy, boxX + padX + swatchW, cy], {
           stroke: it.color,
           strokeWidth: 2.5,
+          strokeDashArray: it.dash || null,
           selectable: false,
         }));
         elements.push(new fabric.Text(it.name, {
@@ -391,7 +426,7 @@
       fontFamily, fontWeight: 'bold', selectable: false,
     }));
 
-    drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg);
+    drawPlotTracesAndLegend(elements, traceIds, lim, geom, pal, fontCfg, binding);
 
     const group = new fabric.Group(elements, {
       left: x, top: y, width: w, height: h,

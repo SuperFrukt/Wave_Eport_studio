@@ -72,7 +72,12 @@ class StudioRenderer:
                 continue
         return ImageFont.load_default()
 
-    def render(self, snapshot: ExportDataSnapshot, template: LayoutTemplate) -> Image.Image:
+    def render(
+        self,
+        snapshot: ExportDataSnapshot,
+        template: LayoutTemplate,
+        snapshots: Optional[Dict[str, ExportDataSnapshot]] = None,
+    ) -> Image.Image:
         """
         Главный метод: рендерит полный снимок по шаблону в PIL.Image (RGBA).
         """
@@ -92,6 +97,7 @@ class StudioRenderer:
             dpi=canvas_cfg.dpi,
             get_font=self.get_font,
             auto_y_limits_fn=calculate_auto_y_limits,
+            snapshots=snapshots or {},
         )
 
         for widget in sorted(template.widgets, key=lambda w: w.z_order):
@@ -243,9 +249,10 @@ class StudioRenderer:
         template: LayoutTemplate,
         output_path: str,
         format: Optional[str] = None,
+        snapshots: Optional[Dict[str, ExportDataSnapshot]] = None,
     ) -> str:
         """Рендерит и сохраняет изображение в файл (PNG, JPEG, PDF)."""
-        img = self.render(snapshot, template)
+        img = self.render(snapshot, template, snapshots=snapshots)
         return self.save_image(img, output_path, format=format, dpi=template.canvas.dpi)
 
     def export_to_bytes(
@@ -253,9 +260,10 @@ class StudioRenderer:
         snapshot: ExportDataSnapshot,
         template: LayoutTemplate,
         format: str = "PNG",
+        snapshots: Optional[Dict[str, ExportDataSnapshot]] = None,
     ) -> bytes:
         """Рендерит изображение в байты (in-memory buffer)."""
-        img = self.render(snapshot, template)
+        img = self.render(snapshot, template, snapshots=snapshots)
         buf = io.BytesIO()
         if format.upper() in ("JPG", "JPEG"):
             rgb_img = Image.new("RGB", img.size, (255, 255, 255))
@@ -265,7 +273,12 @@ class StudioRenderer:
             img.save(buf, "PNG")
         return buf.getvalue()
 
-    def copy_to_clipboard(self, snapshot: ExportDataSnapshot, template: LayoutTemplate) -> bool:
+    def copy_to_clipboard(
+        self,
+        snapshot: ExportDataSnapshot,
+        template: LayoutTemplate,
+        snapshots: Optional[Dict[str, ExportDataSnapshot]] = None,
+    ) -> bool:
         """Копирует готовое изображение в системный буфер обмена через ClipboardAdapter."""
-        img = self.render(snapshot, template)
+        img = self.render(snapshot, template, snapshots=snapshots)
         return self._clipboard.copy_image(img)

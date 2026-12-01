@@ -41,6 +41,8 @@
     canvas: null,
     template: null,
     snapshot: null,
+    snapshots: {}, // snapshot_id -> { snapshot_id, name, data }
+    activeSnapshotId: 'snap_1',
     palettes: {},
     currentTheme: 'dark',
     selectedObject: null,
@@ -58,6 +60,10 @@
     gridSize: 20, // Шаг сетки (px)
     isPanning: false, // Флаг панорамирования холста
     isSpacePressed: false, // Удержание клавиши Пробел
+    currentProjectPath: null,
+    currentProjectName: 'Без имени',
+    isDirty: false,
+    recentProjects: [],
     panX: 0,
     panY: 0,
     panStart: { clientX: 0, clientY: 0, panX: 0, panY: 0 },

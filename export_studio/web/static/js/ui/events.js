@@ -22,8 +22,13 @@
         return;
       }
 
-      // 2. Закрытие контекстного меню и снятие выделения по Escape
+      // 2. Закрытие модального окна, контекстного меню и снятие выделения по Escape
       if (e.key === 'Escape') {
+        const tpModal = document.getElementById('tracePickerModal');
+        if (tpModal && tpModal.style.display !== 'none') {
+          ES.inspector?.closeTracePickerModal?.();
+          return;
+        }
         ES.interactions.hideContextMenu();
         if (!isInput && state.canvas?.getActiveObject?.()) {
           state.canvas.discardActiveObject();
@@ -34,6 +39,22 @@
 
       // 3. Комбинации с Ctrl / Cmd
       if (e.ctrlKey || e.metaKey) {
+        if (e.code === 'KeyS' || e.key === 's' || e.key === 'S' || e.key === 'ы' || e.key === 'Ы') {
+          e.preventDefault();
+          if (e.shiftKey) ES.commands?.execute?.('file.save_as');
+          else ES.commands?.execute?.('file.save');
+          return;
+        }
+        if (e.code === 'KeyO' || e.key === 'o' || e.key === 'O' || e.key === 'щ' || e.key === 'Щ') {
+          e.preventDefault();
+          ES.commands?.execute?.('file.open');
+          return;
+        }
+        if (e.code === 'KeyN' || e.key === 'n' || e.key === 'N' || e.key === 'т' || e.key === 'Т') {
+          e.preventDefault();
+          ES.commands?.execute?.('file.new');
+          return;
+        }
         if (e.shiftKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З')) {
           e.preventDefault();
           ES.commandPalette?.open?.();
@@ -296,6 +317,20 @@
     document.getElementById('btnBringForward').addEventListener('click', bringActiveToFront);
     document.getElementById('btnSendBackward').addEventListener('click', sendActiveToBack);
 
+    document.getElementById('propWidgetSnapshot')?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      const gs = ES.groupSelection;
+      if (val === gs.MIXED_VALUE) return;
+      e.target.classList.remove('is-mixed');
+      gs.applyToActive((m) => {
+        if (!m.widgetConfig) return;
+        m.widgetConfig.binding = m.widgetConfig.binding || {};
+        if (val) m.widgetConfig.binding.snapshot_id = val;
+        else delete m.widgetConfig.binding.snapshot_id;
+        return 'rebuild';
+      }, { rebuild: true, updateInspector: true, refreshLayers: true });
+    });
+
     document.getElementById('propWidgetTitle').addEventListener('change', (e) => {
       const active = state.canvas.getActiveObject();
       const val = e.target.value;
@@ -442,6 +477,21 @@
     const gs = ES.groupSelection;
     const { updateCursorReadouts, updateCursorInputFields, updatePlotCursorsUI } = ES.inspector;
 
+    document.getElementById('btnAddPlotTrace')?.addEventListener('click', () => {
+      ES.inspector?.openTracePickerModal?.();
+    });
+    document.getElementById('btnTracePickerClose')?.addEventListener('click', () => {
+      ES.inspector?.closeTracePickerModal?.();
+    });
+    document.getElementById('btnTracePickerX')?.addEventListener('click', () => {
+      ES.inspector?.closeTracePickerModal?.();
+    });
+    document.getElementById('tracePickerModal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'tracePickerModal') {
+        ES.inspector?.closeTracePickerModal?.();
+      }
+    });
+
     document.querySelectorAll('#plotTitleAlignGroup .btn-seg').forEach(btn => {
       btn.addEventListener('click', () => {
         const align = btn.getAttribute('data-align');
@@ -457,34 +507,40 @@
       });
     });
 
-    document.querySelectorAll('#cursorModeGroup .btn-seg').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-mode');
-        const updatedIds = [];
-        const ok = gs.applyToActive((m) => {
-          const cfg = m.widgetConfig;
-          cfg.binding = cfg.binding || {};
-          cfg.binding.cursors = cfg.binding.cursors || {};
-          cfg.binding.cursors.mode = mode;
-          updatedIds.push(cfg.widget_id);
-          return 'rebuild';
-        }, { expectedType: 'plot', rebuild: true });
-        if (!ok) return;
+    const addCursorAxis = (axis) => {
+      const updatedIds = [];
+      const ok = gs.applyToActive((m) => {
+        const cfg = m.widgetConfig;
+        const lim = m._currentLimits || { xmin: 0, xmax: 0.003, xSpan: 0.003, ymin: -2.5, ymax: 2.5, ySpan: 5.0 };
+        const items = ES.cursors?.ensureCursorItems?.(cfg, lim) || [];
+        const sameAxis = items.filter((c) => (c.axis || 'X').toUpperCase() === axis);
+        let idx = sameAxis.length + 1;
+        const prefix = axis === 'X' ? 'x' : 'y';
+        while (items.some((c) => c.id === `${prefix}${idx}`)) idx += 1;
 
-        document.querySelectorAll('#cursorModeGroup .btn-seg').forEach(b => {
-          b.classList.toggle('active', b.getAttribute('data-mode') === mode);
+        const val = axis === 'X'
+          ? (lim.xmin + 0.5 * (lim.xSpan || 0.003))
+          : (lim.ymin + 0.5 * (lim.ySpan || 5.0));
+        items.push({
+          id: `${prefix}${idx}`,
+          axis,
+          label: `${axis}${idx}`,
+          value: val,
+          color: axis === 'X' ? '#00FFFF' : '#FF00FF',
+          line_style: 'dashed',
+          visible: true,
         });
-        const members = gs.getActiveMembers('plot');
-        if (members.length === 1) {
-          const cfg = members[0].widgetConfig;
-          updateCursorReadouts(cfg.binding.cursors, cfg);
-          updateCursorInputFields(cfg.binding.cursors, cfg);
-        } else {
-          updatePlotCursorsUI(members);
-        }
+        updatedIds.push(cfg.widget_id);
+        return 'rebuild';
+      }, { expectedType: 'plot', rebuild: true, updateInspector: true });
+      if (ok) {
         updatedIds.forEach((id) => ES.cursors.updateAllCursorInfoWidgets(id));
-      });
-    });
+        showStatus(`Добавлен курсор ${axis}`);
+      }
+    };
+
+    document.getElementById('btnAddCursorX')?.addEventListener('click', () => addCursorAxis('X'));
+    document.getElementById('btnAddCursorY')?.addEventListener('click', () => addCursorAxis('Y'));
 
     document.getElementById('selectCursorSource')?.addEventListener('change', (e) => {
       const val = e.target.value;
@@ -500,85 +556,48 @@
       if (!ok) return;
 
       e.target.classList.remove('is-mixed');
-      const members = gs.getActiveMembers('plot');
-      if (members.length === 1) {
-        const cfg = members[0].widgetConfig;
-        updateCursorReadouts(cfg.binding.cursors, cfg);
-        updateCursorInputFields(cfg.binding.cursors, cfg);
-      } else {
-        updatePlotCursorsUI(members);
-      }
       updatedIds.forEach((id) => ES.cursors.updateAllCursorInfoWidgets(id));
       showStatus(`Канал привязки курсоров: ${val.toUpperCase()}`);
     });
 
-    document.getElementById('btnCenterCursors').addEventListener('click', () => {
+    document.getElementById('btnCenterCursors')?.addEventListener('click', () => {
       const updatedIds = [];
       const ok = gs.applyToActive((m) => {
         const cfg = m.widgetConfig;
         const lim = m._currentLimits;
         if (!lim) return;
-        cfg.binding = cfg.binding || {};
-        cfg.binding.cursors = cfg.binding.cursors || {};
-        cfg.binding.cursors.x1 = lim.xmin + 0.3 * lim.xSpan;
-        cfg.binding.cursors.x2 = lim.xmin + 0.7 * lim.xSpan;
-        cfg.binding.cursors.y1 = lim.ymin + 0.35 * lim.ySpan;
-        cfg.binding.cursors.y2 = lim.ymin + 0.65 * lim.ySpan;
+        const items = ES.cursors?.ensureCursorItems?.(cfg, lim) || [];
+        const xCurs = items.filter((c) => (c.axis || 'X').toUpperCase() === 'X');
+        const yCurs = items.filter((c) => (c.axis || 'X').toUpperCase() === 'Y');
+        xCurs.forEach((c, i) => {
+          c.value = lim.xmin + ((i + 1) / (xCurs.length + 1)) * lim.xSpan;
+        });
+        yCurs.forEach((c, i) => {
+          c.value = lim.ymin + ((i + 1) / (yCurs.length + 1)) * lim.ySpan;
+        });
         updatedIds.push(cfg.widget_id);
         return 'rebuild';
-      }, { expectedType: 'plot', rebuild: true });
+      }, { expectedType: 'plot', rebuild: true, updateInspector: true });
       if (!ok) return;
 
-      const members = gs.getActiveMembers('plot');
-      if (members.length === 1) {
-        const cfg = members[0].widgetConfig;
-        updateCursorReadouts(cfg.binding.cursors, cfg);
-        updateCursorInputFields(cfg.binding.cursors, cfg);
-      } else {
-        updatePlotCursorsUI(members);
-      }
       updatedIds.forEach((id) => ES.cursors.updateAllCursorInfoWidgets(id));
-      showStatus('Курсоры центрированы');
+      showStatus('Курсоры равномерно распределены');
     });
 
-    const onCursorCoordInput = () => {
-      const parseCoord = (id) => {
-        const raw = document.getElementById(id).value.trim();
-        if (!raw || raw === gs.MIXED_VALUE) return null;
-        return parseEngineeringNumber(raw);
-      };
-      const x1 = parseCoord('cursorX1Input');
-      const x2 = parseCoord('cursorX2Input');
-      const y1 = parseCoord('cursorY1Input');
-      const y2 = parseCoord('cursorY2Input');
-      if (x1 === null && x2 === null && y1 === null && y2 === null) return;
-
-      const updatedIds = [];
-      const ok = gs.applyToActive((m) => {
-        const cfg = m.widgetConfig;
-        cfg.binding = cfg.binding || {};
-        cfg.binding.cursors = cfg.binding.cursors || {};
-        const cursors = cfg.binding.cursors;
-        if (x1 !== null) cursors.x1 = x1;
-        if (x2 !== null) cursors.x2 = x2;
-        if (y1 !== null) cursors.y1 = y1;
-        if (y2 !== null) cursors.y2 = y2;
-        updatedIds.push(cfg.widget_id);
-        return 'rebuild';
-      }, { expectedType: 'plot', rebuild: true });
-      if (!ok) return;
-
-      const members = gs.getActiveMembers('plot');
-      if (members.length === 1) {
-        updateCursorReadouts(members[0].widgetConfig.binding.cursors, members[0].widgetConfig);
-      } else {
-        updatePlotCursorsUI(members);
+    document.getElementById('btnAddCursorDelta')?.addEventListener('click', () => {
+      const aId = document.getElementById('selectDeltaCursorA')?.value;
+      const bId = document.getElementById('selectDeltaCursorB')?.value;
+      if (!aId || !bId || aId === bId) {
+        showStatus('Выберите два разных курсора для расчёта дельты');
+        return;
       }
-      updatedIds.forEach((id) => ES.cursors.updateAllCursorInfoWidgets(id));
-    };
-
-    ['cursorX1Input', 'cursorX2Input', 'cursorY1Input', 'cursorY2Input'].forEach(id => {
-      document.getElementById(id).addEventListener('change', onCursorCoordInput);
+      gs.applyToActive((m) => {
+        m.widgetConfig.binding = m.widgetConfig.binding || {};
+        const deltas = m.widgetConfig.binding.deltas || [];
+        deltas.push({ id: `d_${Date.now().toString(36)}`, cursor_a: aId, cursor_b: bId });
+        m.widgetConfig.binding.deltas = deltas;
+        return 'rebuild';
+      }, { expectedType: 'cursor_info', rebuild: true, updateInspector: true });
     });
 
     const autoChk = document.getElementById('plotAutoLimits');
@@ -888,9 +907,10 @@
     });
 
     document.getElementById('btnMetricsSelectAll')?.addEventListener('click', () => {
-      const mKeys = Object.keys(state.snapshot?.metrics || {});
-      const vKeys = Object.keys(state.snapshot?.variables || {});
       gs.applyToActive((m) => {
+        const snap = ES.getWidgetSnapshot ? ES.getWidgetSnapshot(m.widgetConfig) : state.snapshot;
+        const mKeys = Object.keys(snap?.metrics || {});
+        const vKeys = Object.keys(snap?.variables || {});
         m.widgetConfig.binding = m.widgetConfig.binding || {};
         m.widgetConfig.binding.fields = [...mKeys, ...vKeys];
         return 'rebuild';
@@ -898,8 +918,9 @@
     });
 
     document.getElementById('btnMetricsOnlyMetrics')?.addEventListener('click', () => {
-      const mKeys = Object.keys(state.snapshot?.metrics || {});
       gs.applyToActive((m) => {
+        const snap = ES.getWidgetSnapshot ? ES.getWidgetSnapshot(m.widgetConfig) : state.snapshot;
+        const mKeys = Object.keys(snap?.metrics || {});
         m.widgetConfig.binding = m.widgetConfig.binding || {};
         m.widgetConfig.binding.fields = [...mKeys];
         return 'rebuild';
